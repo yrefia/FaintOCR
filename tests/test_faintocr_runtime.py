@@ -1,5 +1,6 @@
 """Check the application's retained I/O behavior without importing legacy OCR."""
 import ast
+import gc
 from datetime import datetime
 import json
 import os
@@ -34,10 +35,11 @@ def load_io(source_file, *, frozen=False, executable=None, bundle=None):
         system._MEIPASS = str(bundle)
     namespace = {'__file__': str(source_file), 'sys': system, 'os': os, 'Path': Path,
                  'datetime': datetime, 'tempfile': tempfile, 'threading': threading,
-                 'time': time, 're': re,
+                 'time': time, 're': re, 'gc': gc,
                  'orjson': types.SimpleNamespace(loads=json.loads, OPT_INDENT_2=2,
                      dumps=lambda value, **_: json.dumps(value).encode()),
-                 'logger': types.SimpleNamespace(error=lambda *_: None, warning=lambda *_: None)}
+                 'logger': types.SimpleNamespace(error=lambda *_: None, warning=lambda *_: None,
+                                                 info=lambda *_: None, exception=lambda *_: None)}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), '<main I/O>', 'exec'), namespace)
     return namespace
 
@@ -78,6 +80,30 @@ class RuntimeTests(unittest.TestCase):
         manager.save(manager.default_config())
         self.assertTrue(Path(config.USER_CONFIG_FILE).is_file())
         self.assertIsInstance(manager.load(), dict)
+
+    def test_dictionary_merge_restores_gc(self):
+        loader = self.io['TextMapLoader']
+        self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
+        for enabled in (True, False):
+            for outcome in ('success', 'cancel', 'error'):
+                with self.subTest(enabled=enabled, outcome=outcome):
+                    (gc.enable if enabled else gc.disable)()
+                    states = []
+
+                    def progress(percent):
+                        states.append(gc.isenabled())
+                        if outcome == 'error':
+                            raise RuntimeError('interrupted')
+
+                    result = loader._merge_and_save_map(
+                        'Genshin Impact', 'CHS', 'EN', {'1': '你好'}, {'1': 'Hello'},
+                        None, progress, lambda: outcome == 'cancel' and bool(states),
+                    )
+                    self.assertEqual(gc.isenabled(), enabled)
+                    self.assertTrue(states)
+                    self.assertFalse(any(states))
+                    expected = ({'你好': ['Hello']}, ['你好']) if outcome == 'success' else (None, None)
+                    self.assertEqual(result, expected)
 
     def test_atomic_write_preserves_previous_file_on_failure(self):
         target = self.runtime / 'config/settings.json'

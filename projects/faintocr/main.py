@@ -1,4 +1,5 @@
 """Windows OCR application for the workspace Python and RapidOCR 3.x environment."""
+import gc
 import math
 import re
 import sys
@@ -1794,6 +1795,11 @@ class TextMapLoader:
         map_path = cls.get_file_path(game_key, f"CanonicalMap-{source_lang}to{target_lang}.json")
         static_path = cls.get_file_path(game_key, f"MatchStatic-{source_lang}to{target_lang}.json")
 
+        # 大量 set/list 分配会在字典线程触发循环 GC，曾在 Qt 同时绘制字幕时
+        # 导致 CPython 3.14 访问冲突。仅在本地合并期间暂停，引用计数仍生效。
+        gc_enabled = gc.isenabled()
+        if gc_enabled:
+            gc.disable()
         try:
             if not src_d or not tgt_d:
                 return None, None
@@ -1819,11 +1825,12 @@ class TextMapLoader:
             percent_cb(100)
 
             final = {k: list(v) for k, v in merged.items()}
-            static_candidates = [
-                cls.clean_match_text(key, game_key, source_lang, "", "female")
-                for key in final
-                if not cls.has_dynamic_tags(key)
-            ]
+            static_candidates = []
+            for i, key in enumerate(final):
+                if i % 10000 == 0 and cancel_cb():
+                    return None, None
+                if not cls.has_dynamic_tags(key):
+                    static_candidates.append(cls.clean_match_text(key, game_key, source_lang, "", "female"))
 
             if (
                     cls._save_file_atomic(map_path, final, indent=True) and
@@ -1837,6 +1844,9 @@ class TextMapLoader:
         except Exception as e:
             logger.exception(I18n.get("log_dict_merge_failed", e))
             return None, None
+        finally:
+            if gc_enabled:
+                gc.enable()
 
     @classmethod
     def clean_canonical_text(cls, text, game_key):
@@ -3547,10 +3557,8 @@ class OCRController(QtCore.QObject):
             except:
                 pass
             self.dict_worker.cancel()
-            self.dict_worker.wait(200)
-            if self.dict_worker.isRunning():
-                self.dict_worker.terminate()
-                self.dict_worker.wait()
+            # 强制终止会跳过 finally，可能让整个进程的循环 GC 保持关闭。
+            self.dict_worker.wait()
             self.dict_worker = None
 
     def _run_check_and_load(self):
