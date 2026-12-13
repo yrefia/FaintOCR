@@ -147,7 +147,7 @@ $env:UV_PYTHON_INSTALL_DIR = "$PWD\.python"
 
 ## 提示词
 
-Demo 通过 `ia_learning_core.prompt_path()` 取 `annotation.txt` 与 `explanation.txt`，不扫描目录、不解析文件名版本、不自动选择兼容版本。加载失败会在编辑器中显示具体错误，不会回退到其他文件。
+Demo 通过 `ia_learning_core.prompt_path()` 取 `annotation.txt`、`explanation.txt`、`detail.txt` 与 `followup.txt`，不扫描目录、不解析文件名版本、不自动选择兼容版本。加载失败会在编辑器中显示具体错误，不会回退到其他文件。
 
 提示词位置按运行方式解析（`ia_learning_core.prompt_dir()`）：
 
@@ -367,6 +367,10 @@ $env:FAINTOCR_REFERENCE_PATH = "D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py"
 # - 高亮按字段路径与转义位置映射；编辑返回文本后须重新应用，避免跳到过期位置。
 """FaintOCR Demo 5.4.3. Run with the project .venv Python (PySide6)."""
 ```
+
+### FaintOCR Demo 6.1.1
+
+流式更新保留正在阅读的标注与追问输入。字幕窗新增“详解”按钮，控制置顶子面板。主窗口支持分别编辑标注、速览、详解和追问的本地提示词。
 
 ### FaintOCR Demo 6.1.0
 

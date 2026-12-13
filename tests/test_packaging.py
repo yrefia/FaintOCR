@@ -70,7 +70,7 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(tool['package-dir'][''], 'packages')
         self.assertEqual(tool['packages'], ['ia_learning_core'])
         self.assertIn('prompts/*.txt', tool['package-data']['ia_learning_core'])
-        for name in ('annotation.txt', 'explanation.txt'):
+        for name in ('annotation.txt', 'explanation.txt', 'detail.txt', 'followup.txt'):
             self.assertTrue((PROMPT_ROOT / name).is_file())
             self.assertTrue(prompt_path(name).is_file())
         self.assertNotEqual(USER_PROMPT_ROOT, PROMPT_ROOT)

@@ -427,6 +427,127 @@ class DemoTests(unittest.TestCase):
             self.assertEqual(s.panel.log.toPlainText(), '旧详解')
             self.assertEqual(launch.call_count, 3)
 
+    def publish_stream(self, count, *, drop_first=False, final=False):
+        w = self.window
+        sample = json.loads(json.dumps(self.module['DEMO']))
+        sentence = sample['sentences'][0]
+        del sentence['annotations'][count:]
+        if drop_first:
+            sentence['annotated'] = sentence['annotated'].replace('<#S1>', '').replace('</#S1>', '')
+            del sentence['annotations'][0]
+        raw = json.dumps(sample)
+        document = core.parse_annotation(self.module['SAMPLE'], raw, partial=not final)
+        w.core._publish_annotation(dict(kind='annotation', token=(w.core.revision,), document=document,
+                                        partial=not final, success=True, elapsed=.2, data=(raw, None)))
+        w.poll()
+        self.app.processEvents()
+
+    def test_streaming_preserves_selection_panel_and_reply_after_reindex(self):
+        w, s = self.window, self.window.subtitle
+        w.core.set_text(self.module['SAMPLE'])
+        self.publish_stream(3)
+        with patch.object(w.core, '_launch') as launch:
+            w.select_item(2, double=True)
+            token = launch.call_args.args[1]
+            with patch.object(s.panel, 'hide', wraps=s.panel.hide) as hide, patch.object(s, 'raise_') as raised:
+                self.publish_stream(4)
+                self.publish_stream(5, drop_first=True)
+                self.assertEqual(s.current, 1)
+                self.assertEqual(w.preview_item.currentData(), 1)
+                self.assertTrue(s.panel.isVisible())
+                w.core._events.put(dict(kind='discussion', token=token, success=True, data='详解已完成'))
+                w.poll()
+                self.assertEqual(s.panel.log.toPlainText(), '详解已完成')
+                s.panel.input.setText('追问草稿')
+                self.publish_stream(6, final=True)
+                self.assertEqual(s.current, 2)
+                self.assertEqual(s.panel.input.text(), '追问草稿')
+                hide.assert_not_called()
+                raised.assert_not_called()
+            self.assertEqual(launch.call_count, 1)
+            s.panel.send.click()
+            self.assertEqual(launch.call_args.args[1], token)
+            self.assertEqual(json.loads(launch.call_args.args[3]['messages'][1]['content'])['annotation']['id'], 'W1')
+
+    def test_pending_preview_and_detail_wait_for_metadata(self):
+        w, s = self.window, self.window.subtitle
+        w.core.set_text(self.module['SAMPLE'])
+        self.publish_stream(1)
+        with patch.object(w.core, '_launch') as launch:
+            w.select_item(2)
+            self.publish_stream(2)
+            self.assertTrue(s.preview.isVisible())
+            launch.assert_not_called()
+            self.publish_stream(3)
+            quick = launch.call_args.args[1]
+            self.publish_stream(4, drop_first=True)
+            w.core._events.put(dict(kind='explanation', token=quick, success=True, data='速览内容'))
+            w.poll()
+            self.assertEqual(s.preview.body.text(), '速览内容')
+            self.assertEqual(s.current, 1)
+            w.select_item(4, double=True)
+            self.assertEqual(launch.call_count, 1)
+            self.publish_stream(6)
+            self.assertEqual(launch.call_args.args[0], 'discussion')
+            self.assertTrue(s.panel.isVisible())
+            s.close()
+            self.publish_stream(6, final=True)
+            self.assertFalse(s.isVisible())
+            self.assertFalse(s.panel.isVisible())
+
+    def test_panel_button_ownership_and_reopen(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        w, s = self.window, self.window.subtitle
+        w.demo()
+        self.app.processEvents()
+        self.assertFalse(s.panel_button.isChecked())
+        QTest.mouseClick(s.panel_button, Qt.LeftButton)
+        self.assertTrue(s.panel.isVisible())
+        self.assertIs(s.panel.parentWidget(), s)
+        self.assertIs(s.panel.windowHandle().transientParent(), s.windowHandle())
+        self.assertTrue(s.panel.windowFlags() & Qt.WindowStaysOnTopHint)
+        w.select_item(2)
+        self.assertTrue(s.panel_button.isChecked())
+        self.assertIn('cherished', s.panel.log.toPlainText())
+        QTest.mouseClick(s.panel_button, Qt.LeftButton)
+        self.assertFalse(s.panel.isVisible())
+        QTest.mouseClick(s.panel_button, Qt.LeftButton)
+        self.assertTrue(s.panel.isVisible())
+        self.assertEqual(s.current, 2)
+        s.panel.close()
+        self.assertFalse(s.panel_button.isChecked())
+        w.select_item(3)
+        s.panel_button.click()
+        self.assertEqual(s.current, 3)
+        self.assertTrue(s.panel.isVisible())
+        s.hide()
+        self.assertTrue(s.panel.isHidden())
+        self.assertFalse(s.panel_button.isChecked())
+
+    def test_editable_detail_and_followup_prompts(self):
+        w, s = self.window, self.window.subtitle
+        w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
+        w.detail_prompt.setPlainText('JSON 详解草稿')
+        w.followup_prompt.setPlainText('JSON 追问草稿')
+        with patch.object(w.core, '_launch') as launch:
+            w.select_item(2, double=True)
+            first = launch.call_args.args[1]
+            self.assertEqual(launch.call_args.args[3]['messages'][0]['content'], 'JSON 详解草稿')
+            self.assertIn('JSON 详解草稿', w.detail_preview.toPlainText())
+            w.core._events.put(dict(kind='discussion', token=first, success=True, data='详解完成'))
+            w.poll()
+            w.ask('问题')
+            self.assertEqual(launch.call_args.args[3]['messages'][0]['content'], 'JSON 追问草稿')
+            self.assertEqual(launch.call_args.args[1], first)
+            w.detail_prompt.setPlainText('JSON 详解草稿二')
+            s.dismiss()
+            w.select_item(2, double=True)
+            self.assertNotEqual(launch.call_args.args[1], first)
+            self.assertEqual(launch.call_count, 3)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Cancel):
+            self.assertFalse(w.close())
+
     def test_streaming_preview_stays_busy_until_terminal_event(self):
         w = self.window
         w.core.set_text(self.module['SAMPLE'])

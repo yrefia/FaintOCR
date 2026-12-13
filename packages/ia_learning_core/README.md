@@ -25,7 +25,7 @@
 .venv\Scripts\python.exe -m pip install -e .
 ```
 
-可选依赖：`demo`、`faintocr`、`dev`（`pip install -e ".[demo]"`）。构建出的 wheel 包含 `prompts/annotation.txt` 与 `prompts/explanation.txt`。
+可选依赖：`demo`、`faintocr`、`dev`（`pip install -e ".[demo]"`）。构建出的 wheel 包含 `prompts/` 下的标注、速览、详解和追问文件。
 
 ## 提示词
 
@@ -43,7 +43,7 @@
 
 Demo 的提示词编辑器属于其入口，5.4.3 仅为对照基线，都不依赖本包的界面代码。
 
-`LearningCore.discuss(number, prompt, model, turns, key=...)` 用于详解与追问。宿主管理对话历史，将已有回答及新问题放入 `turns`，首次详解传空列表。返回值是提交的请求体。`poll()` 以 `discussion` 事件返回结果，令牌包含文档版本、标注编号和模型名。宿主应串行发送同一会话的请求。这些结果不写入 `explain()` 的速览缓存。
+`LearningCore.discuss(number, prompt, model, turns, key=..., detail_prompt=...)` 用于详解与追问。宿主管理对话历史，将已有回答及新问题放入 `turns`，首次详解传空列表。返回值是提交的请求体。`poll()` 以 `discussion` 事件返回结果，追问使用独立的 prompt，并通过 detail_prompt 指定首次详解的提示词。令牌通过文档版本、句序号、句内 ID、原文范围、标准形式、子类、详解提示词和模型名区分会话，流式更新改变列表下标时仍可识别同一条目。宿主应串行发送同一会话的请求。这些结果不写入 `explain()` 的速览缓存。
 
 标注输出恢复 `source` 字段，用于定位原句和校验标注文本。缺少该字段的历史输出仍兼容读取，从 `annotated` 推导原句。按输入顺序定位，
 不做模糊文本匹配；当前句失败后，后续句可通过剩余原文的唯一精确匹配恢复，明确提示遗漏。解释请求中的 `annotation.source` 由程序补齐。

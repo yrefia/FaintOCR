@@ -25,7 +25,7 @@ from ia_learning_core.core import (
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from demo_data import SAMPLE, DEMO, DEMO_EXPLANATIONS, DEMO_EXAMPLES
-from explanations import Conversation, Preview, DiscussionPanel, SHELL, DETAIL_PROMPT
+from explanations import Conversation, Preview, DiscussionPanel, SHELL
 from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, Signal, QEvent
 from PySide6.QtGui import QColor, QShortcut, QPainter, QPen, QLinearGradient, QTextCursor
 from PySide6.QtWidgets import (
@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
     QToolButton,
 )
 
-DEMO_TITLE = 'FaintOCR Demo 6.1.0'
+DEMO_TITLE = 'FaintOCR Demo 6.1.1'
 
 
 class ApiKeyEdit(QLineEdit):
@@ -132,12 +132,27 @@ class SubtitleWindow(QWidget):
         self.setWindowTitle(f'{DEMO_TITLE} · 字幕')
         self.resize(980, 180)
         self.drag_origin = None
+        self.dragged = False
         self.current = None
+        self.last_key = None
+        self.waiting_detail = False
         self.preview = Preview(self)
         self.panel = DiscussionPanel(self)
         self.panel.dismissed.connect(self.dismiss)
         QShortcut(Qt.Key_Escape, self, activated=self.dismiss)
         self.view = SubtitleView(self)
+        self.panel_button = QToolButton(self)
+        self.panel_button.setCheckable(True)
+        self.panel_button.setText('详解')
+        self.panel_button.setToolTip('打开或收起语境详解')
+        self.panel_button.setCursor(Qt.PointingHandCursor)
+        self.panel_button.setStyleSheet("""
+            QToolButton {color:#dbdbef; background:#333647; border:1px solid #515468;
+                         border-radius:10px; font:12px "Microsoft YaHei UI";}
+            QToolButton:hover {background:#45495f;}
+            QToolButton:checked {background:#cecce9;color:#141621;}
+        """)
+        self.panel_button.clicked.connect(self.toggle_panel)
         self.view.scrolled.connect(self.reposition)
         self.view.annotation_clicked.connect(lambda number: self.selected.emit(number, False))
         self.view.double_clicked.connect(lambda number: self.selected.emit(number, True))
@@ -163,26 +178,68 @@ class SubtitleWindow(QWidget):
         super().hideEvent(event)
         self.visibility_changed.emit(False)
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow() and hasattr(self, 'panel'):
+            self.panel.keep_above()
+
+    def toggle_panel(self, checked):
+        if not checked:
+            self.dismiss()
+            return
+        number = self.current
+        if number is None and self.last_key is not None:
+            number = next(
+                (
+                    i
+                    for i, item in enumerate(self.items)
+                    if core.annotation_key(item) == self.last_key and self.view.rects[i]
+                ),
+                None,
+            )
+        if number is not None:
+            self.selected.emit(number, True)
+            self.panel_button.setChecked(self.panel.isVisible())
+        else:
+            self.panel.show_empty()
+
     def set_content(self, source, items, enabled=None):
-        self.dismiss()
+        # Remap before geometry changes can synchronously trigger resize/move events.
+        previous_anchor = self.anchor()
+        old = self.items[self.current] if self.current is not None else None
+        if old is not None:
+            key = core.annotation_key(old)
+            number = next((i for i, item in enumerate(items) if core.annotation_key(item) == key), None)
+            if number is None or source != self.source or (enabled is not None and old['category'] not in enabled):
+                self.dismiss()
+            elif not old.get('metadata_pending') and items[number]['annotation'] != old['annotation']:
+                self.dismiss()
+            else:
+                self.current = number
+        scroll = self.view.scroll if source == self.source else 0
         self.view.set_content(source, items, enabled)
+        self.view.scroll = min(scroll, max(0, self.view.content_height - self.view.text_area().height()))
         screen = self.screen().availableGeometry()
         self.resize(
             self.width(),
             max(self.height(), min(max(180, int(self.view.content_height + 66)), int(screen.height() * 0.6))),
         )
-        self.position_children()
+        # A metadata-only snapshot must not interrupt the panel's opening animation.
+        if previous_anchor != self.anchor():
+            self.reposition()
         self.update()
 
     def dismiss(self):
         self.current = None
+        self.waiting_detail = False
+        self.panel_button.setChecked(False)
         self.preview.hide()
         self.panel.slide.stop()
         self.panel.hide()
         self.dismissed.emit()
 
     def anchor(self):
-        if self.current is None:
+        if self.current is None or not 0 <= self.current < len(self.view.rects):
             return None
         rects = self.view.rects[self.current]
         if not rects:
@@ -195,13 +252,11 @@ class SubtitleWindow(QWidget):
         return visible
 
     def reposition(self):
-        if self.current is None:
-            return
         anchor = self.anchor()
-        if anchor is None:
+        if self.panel.isVisible():
+            self.panel.place(anchor if anchor is not None else self.frameGeometry())
+        elif anchor is None and self.current is not None:
             self.dismiss()
-        elif self.panel.isVisible():
-            self.panel.place(anchor)
         elif self.preview.isVisible():
             self.preview.place(anchor)
 
@@ -233,6 +288,7 @@ class SubtitleWindow(QWidget):
         if not hasattr(self, 'view'):
             return
         self.view.setGeometry(self.rect())
+        self.panel_button.setGeometry(self.width() - 86, self.height() - 41, 56, 23)
         self.reposition()
 
     def resizeEvent(self, event):
@@ -240,14 +296,17 @@ class SubtitleWindow(QWidget):
         super().resizeEvent(event)
 
     def start_drag(self, global_position):
-        self.dismiss()
+        self.dragged = False
         self.drag_origin = global_position - QPointF(self.pos())
 
     def drag_to(self, global_position):
         if self.drag_origin is not None:
+            self.dragged = True
             self.move((global_position - self.drag_origin).toPoint())
 
     def finish_drag(self):
+        if not self.dragged:
+            self.dismiss()
         self.drag_origin = None
 
 
@@ -391,23 +450,33 @@ class AnnotationWindow(QWidget):
         self.prompt.setPlaceholderText('第一层：中文标注提示词')
         self.explanation_library = PromptEditor(prompt_path('explanation.txt'))
         self.explanation_prompt = self.explanation_library.editor
+        self.detail_library = PromptEditor(prompt_path('detail.txt'))
+        self.detail_prompt = self.detail_library.editor
+        self.followup_library = PromptEditor(prompt_path('followup.txt'))
+        self.followup_prompt = self.followup_library.editor
+        self.libraries = (self.annotation_library, self.explanation_library, self.detail_library, self.followup_library)
         prompt_tabs = QTabWidget()
-        prompt_tabs.addTab(self.annotation_library, '第一层 · 仅标注')
-        prompt_tabs.addTab(self.explanation_library, '第二层 · 速览')
+        for library, label in zip(self.libraries, ('标注', '速览', '详解', '追问')):
+            prompt_tabs.addTab(library, label)
         requests = QTabWidget()
         self.annotation_preview = QPlainTextEdit()
         self.annotation_preview.setReadOnly(True)
         requests.addTab(self.annotation_preview, '第一层待发')
         explanation_page = QWidget()
         explanation_box = QVBoxLayout(explanation_page)
-        explanation_box.addWidget(QLabel('选择条目仅预览速览请求。详解和追问使用独立提示词，见发送快照。'))
+        explanation_box.addWidget(QLabel('选择条目预览速览或详解。追问含对话上下文，见发送快照。'))
         self.preview_item = QComboBox()
         self.preview_item.addItem('未选择标注', None)
         explanation_box.addWidget(self.preview_item)
         self.explanation_preview = QPlainTextEdit()
         self.explanation_preview.setReadOnly(True)
-        explanation_box.addWidget(self.explanation_preview)
-        requests.addTab(explanation_page, '速览待发')
+        self.detail_preview = QPlainTextEdit()
+        self.detail_preview.setReadOnly(True)
+        preview_tabs = QTabWidget()
+        preview_tabs.addTab(self.explanation_preview, '速览')
+        preview_tabs.addTab(self.detail_preview, '详解')
+        explanation_box.addWidget(preview_tabs)
+        requests.addTab(explanation_page, '解释待发')
         history_page = QWidget()
         history_box = QVBoxLayout(history_page)
         history_box.addWidget(QLabel('实际提交给请求线程的快照，不代表请求成功；缓存/离线演示不会新增。'))
@@ -477,7 +546,7 @@ class AnnotationWindow(QWidget):
         self.preview_timer.setSingleShot(True)
         self.preview_timer.setInterval(80)
         self.preview_timer.timeout.connect(self.refresh_request_previews)
-        for editor in (self.prompt, self.explanation_prompt, self.english):
+        for editor in (self.prompt, self.explanation_prompt, self.detail_prompt, self.english):
             editor.textChanged.connect(lambda: self.preview_timer.start())
         self.model.currentTextChanged.connect(lambda *_: self.preview_timer.start())
         self.preview_item.currentIndexChanged.connect(lambda *_: self.refresh_request_previews())
@@ -498,6 +567,12 @@ class AnnotationWindow(QWidget):
             '仅预览；命中缓存或离线演示时不会发送。' if item else '未选标注，annotation 为占位 null；此状态不会发送。'
         )
         self.explanation_preview.setPlainText(note + '\n\n' + format_request(second))
+
+        detail = compose_explanation_payload(
+            self.source, item, self.detail_prompt.toPlainText(), self.model.currentText()
+        )
+        detail['max_tokens'] = core.DISCUSSION_MAX_TOKENS
+        self.detail_preview.setPlainText(note + '\n\n' + format_request(detail))
 
     def record_request(self, layer, payload):
         snapshot = json.loads(json.dumps(payload, ensure_ascii=False))
@@ -520,25 +595,38 @@ class AnnotationWindow(QWidget):
     def show_subtitle(self):
         self.subtitle.show()
         self.subtitle.raise_()
+        self.subtitle.panel.keep_above()
 
     def render(self, *_):
-        self.core.clear_selection()
         enabled = {key for key, check in self.filters.items() if check.isChecked()}
+        previous = self.subtitle.current
+        waiting = previous is not None and self.subtitle.items[previous].get('metadata_pending')
         self.subtitle.set_content(self.source, self.items, enabled)
+        current = self.subtitle.current
         self.tree.clear()
         for number, item in enumerate(self.items):
             if item['category'] in enabled:
                 entry = QTreeWidgetItem([CATEGORIES[item['category']][0], item['subtype'], item['unit']])
                 entry.setData(0, Qt.UserRole, number)
                 self.tree.addTopLevelItem(entry)
-        self.details.setText('单击标注速览，再点同一项或双击进入详解与追问。点击列表定位 JSON。')
+                if number == current:
+                    self.tree.setCurrentItem(entry)
+        if current is None:
+            self.details.setText('单击标注速览，再点同一项或双击进入详解与追问。点击列表定位 JSON。')
         self.preview_item.blockSignals(True)
         self.preview_item.clear()
         self.preview_item.addItem('未选择标注', None)
         for number, item in enumerate(self.items):
             self.preview_item.addItem((item['subtype'] + ' · ' if item['subtype'] else '') + item['unit'], number)
+        if current is not None:
+            self.preview_item.setCurrentIndex(self.preview_item.findData(current))
         self.preview_item.blockSignals(False)
         self.refresh_request_previews()
+        if waiting and current is not None and not self.items[current].get('metadata_pending'):
+            if self.subtitle.waiting_detail:
+                self.expand(current)
+            else:
+                self.request_preview()
 
     def display_explanation(self, number, text, reveal=True):
         if self.subtitle.current != number or self.subtitle.panel.isVisible():
@@ -555,12 +643,17 @@ class AnnotationWindow(QWidget):
         )
 
     def select_item(self, number, double=False):
+        if not 0 <= number < len(self.items):
+            return
         if self.subtitle.current == number:
             if self.subtitle.preview.isVisible():
                 self.expand(number)
             return
+        double = double or (self.subtitle.panel.isVisible() and self.subtitle.current is None)
         self.subtitle.dismiss()
         self.subtitle.current = number
+        self.subtitle.last_key = core.annotation_key(self.items[number])
+        self.subtitle.waiting_detail = double
         self.preview_item.setCurrentIndex(self.preview_item.findData(number))
         self.refresh_request_previews()
         for i in range(self.tree.topLevelItemCount()):
@@ -575,7 +668,7 @@ class AnnotationWindow(QWidget):
             self.display_explanation(number, DEMO_EXPLANATIONS[number])
             return
         # Show the card immediately but don't bill a separate preview for a double click.
-        token = (self.core.revision, number, self.explanation_prompt.toPlainText(), self.model.currentText())
+        token = self.core.explanation_token(number, self.explanation_prompt.toPlainText(), self.model.currentText())
         if (
             self.items[number].get('metadata_pending')
             or not self.key.text().strip()
@@ -604,16 +697,22 @@ class AnnotationWindow(QWidget):
     def expand(self, number):
         item = self.items[number]
         anchor = self.subtitle.anchor()
-        if anchor is None or item.get('metadata_pending'):
+        if item.get('metadata_pending'):
+            self.subtitle.waiting_detail = True
             return
+        if anchor is None:
+            anchor = self.subtitle.frameGeometry()
         self.core.clear_selection()
         self.quick_timer.stop()
         origin = self.subtitle.preview.geometry() if self.subtitle.preview.isVisible() else anchor
         self.subtitle.preview.hide()
         self.details.setText(f"{item['unit']} · 详解与追问请查看浮动面板。")
-        self.chat_token = (self.core.revision, number, self.model.currentText().strip())
+        self.chat_token = self.core.explanation_token(
+            number, self.detail_prompt.toPlainText(), self.model.currentText()
+        )
         chat = self.chats.setdefault(self.chat_token, Conversation())
         panel = self.subtitle.panel
+        self.subtitle.panel_button.setChecked(True)
         panel.present(item, anchor, origin, self.offline)
         if self.offline:
             chat.answer = f'**本句用法**\n\n{DEMO_EXPLANATIONS[number]}\n\n**例句**\n\n{DEMO_EXAMPLES[number]}'
@@ -628,11 +727,20 @@ class AnnotationWindow(QWidget):
         chat = self.chats[self.chat_token]
         if chat.pending or (chat.answer and not question):
             return
-        _, number, model = self.chat_token
+        number = self.subtitle.current
+        if number is None:
+            return
+        detail_prompt, model = self.chat_token[-2:]
+        if not chat.answer and detail_prompt != self.detail_prompt.toPlainText():
+            self.expand(number)
+            return
+        prompt = self.followup_prompt.toPlainText() if question else detail_prompt
         chat.question = question
         chat.error = ''
         try:
-            payload = self.core.discuss(number, DETAIL_PROMPT, model, chat.messages(), key=self.input_api_key())
+            payload = self.core.discuss(
+                number, prompt, model, chat.messages(), key=self.input_api_key(), detail_prompt=detail_prompt
+            )
         except ValueError as exc:
             chat.finish(str(exc), False)
         else:
@@ -684,16 +792,19 @@ class AnnotationWindow(QWidget):
         self.show_document(result, label)
 
     def show_document(self, result, label='解析完成'):
-        if self.document_revision != self.core.revision:
+        new_document = self.document_revision != self.core.revision
+        if new_document:
             self.document_revision = self.core.revision
             self.chats.clear()
             self.chat_token = None
             self.subtitle.dismiss()
+            self.subtitle.last_key = None
         changed = self.source != result['source'] or self.items != result['items']
         self.source, self.items = result['source'], result['items']
         self.rendered_raw, self.rendered_locations = result['raw'], result['locations']
         if changed:
             self.render()
+        if new_document and not self.subtitle.isVisible():
             self.show_subtitle()
         self.clear_errors()
         issues = result['warnings']
@@ -780,12 +891,22 @@ class AnnotationWindow(QWidget):
                 chat = self.chats.get(token)
                 if chat is not None:
                     chat.finish(event['data'], event['success'])
-                    if token == self.chat_token and self.subtitle.panel.isVisible():
+                    if (
+                        token == self.chat_token
+                        and self.subtitle.current is not None
+                        and self.subtitle.panel.isVisible()
+                    ):
                         self.subtitle.panel.render(chat)
                 continue
             if event['kind'] == 'explanation':
-                if event['selected']:
-                    self.display_explanation(event['token'][1], event['data'], reveal=False)
+                number = self.subtitle.current
+                if (
+                    event['selected']
+                    and number is not None
+                    and event['token'] == self.core.selected_explanation
+                    and event['token'][1] == core.annotation_key(self.items[number])
+                ):
+                    self.display_explanation(number, event['data'], reveal=False)
                 continue
             partial = event.get('partial', False)
             self.set_busy(partial)
@@ -805,7 +926,7 @@ class AnnotationWindow(QWidget):
                 self.status.setText('请求提醒：' + event['data'] + '；已保留本次原文及已接收标注，结果可能不完整。')
 
     def closeEvent(self, event):
-        unsaved = self.annotation_library.has_unsaved() or self.explanation_library.has_unsaved()
+        unsaved = any(library.has_unsaved() for library in self.libraries)
         if unsaved and not confirm_discard(self, '有未保存的提示词草稿。是否放弃草稿并关闭？'):
             event.ignore()
             return

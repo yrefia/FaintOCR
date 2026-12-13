@@ -18,7 +18,7 @@ class PromptFileTests(unittest.TestCase):
         with patch.object(Path, 'glob', side_effect=AssertionError('Unexpected scan')), patch.object(
             Path, 'iterdir', side_effect=AssertionError('Unexpected scan')
         ):
-            for name in ('annotation.txt', 'explanation.txt'):
+            for name in ('annotation.txt', 'explanation.txt', 'detail.txt', 'followup.txt'):
                 self.assertTrue(PromptFile(PROMPT_ROOT / name).read().strip())
 
     def test_missing_file_does_not_fall_back(self):
@@ -50,14 +50,14 @@ class PromptFileTests(unittest.TestCase):
         tree = ast.parse(entry.read_text(encoding='utf-8'))
         calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                  and isinstance(node.func, ast.Name) and node.func.id == 'PromptEditor']
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 4)
         names = []
         for call in calls:
             argument = call.args[0]
             self.assertIsInstance(argument, ast.Call)
             self.assertEqual(ast.unparse(argument.func), 'prompt_path')
             names.append(ast.literal_eval(argument.args[0]))
-        self.assertEqual(names, ['annotation.txt', 'explanation.txt'])
+        self.assertEqual(names, ['annotation.txt', 'explanation.txt', 'detail.txt', 'followup.txt'])
         with patch.object(Path, 'glob', side_effect=AssertionError('Unexpected scan')), patch.object(
             Path, 'iterdir', side_effect=AssertionError('Unexpected scan')
         ):

@@ -89,6 +89,7 @@ MAX_EXPLANATION_CHARS = 320
 # 5.4.3 用 8192 / 60 秒：6000 字符原文实测输出约 5.6k–8.2k tokens，会被截断（finish_reason=length）；
 # deepseek-v4-pro 约 160 tokens/秒，16384 tokens 需约 100 秒，因此一并放宽超时。
 ANNOTATION_MAX_TOKENS = 16384
+DISCUSSION_MAX_TOKENS = 2048
 REQUEST_TIMEOUT = 180
 PHRASE_UNDERLINE_COLOR = "#7BDCE8"
 
@@ -502,6 +503,12 @@ def build_explanation_payload(source, item, prompt, model):
     return compose_explanation_payload(source, item, prompt, model)
 
 
+def annotation_key(item):
+    """Stable across stream snapshots, even when earlier ranges are added or removed."""
+    annotation = item['annotation']
+    return (annotation['sentence_index'], annotation['id'], tuple(item['ranges']))
+
+
 def compose_explanation_payload(source, item, prompt, model):
     payload = compose_annotation_payload(source, prompt, model)
     annotation = None if item is None else item['annotation']
@@ -816,13 +823,17 @@ class LearningCore:
         self._launch('annotation', (self.revision,), key, payload)
         return {'state':'started', 'payload':payload}
 
+    def explanation_token(self, number, prompt, model):
+        item = self.document['items'][number]
+        return (self.revision, annotation_key(item), item['unit'], item['subtype'], prompt, model.strip())
+
     def explain(self, number, prompt, model, *, key=None):
         self._ensure_open()
         if not 0 <= number < len(self.document['items']):
             raise ValueError('请选择有效标注。')
         if self.document['items'][number].get('metadata_pending'):
             return {'state': 'pending', 'text': '标注属性尚不完整，暂无法请求解释。', 'payload': None}
-        token = (self.revision, number, prompt, model)
+        token = self.explanation_token(number, prompt, model)
         self.selected_explanation = token
         if token in self.explanation_cache:
             return {'state':'cached', 'text':self.explanation_cache[token], 'payload':None}
@@ -834,16 +845,16 @@ class LearningCore:
         self._launch('explanation', token, key, payload)
         return {'state':'started', 'text':'正在解释…', 'payload':payload}
 
-    def discuss(self, number, prompt, model, turns, *, key=None):
+    def discuss(self, number, prompt, model, turns, *, key=None, detail_prompt=None):
         """Submit a JSON explanation turn. The host owns the conversation history."""
         self._ensure_open()
         items = self.document['items']
         if not 0 <= number < len(items) or items[number].get('metadata_pending'):
             raise ValueError('请等待标注属性完整后再查看详解。')
         payload = build_explanation_payload(self.document['source'], items[number], prompt, model)
-        payload['max_tokens'] = 2048
+        payload['max_tokens'] = DISCUSSION_MAX_TOKENS
         payload['messages'].extend(turns)
-        token = (self.revision, number, model.strip())
+        token = self.explanation_token(number, prompt if detail_prompt is None else detail_prompt, model)
         self._launch('discussion', token, self._resolve_key(key), payload)
         return payload
 

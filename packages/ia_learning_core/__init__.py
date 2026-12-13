@@ -10,7 +10,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parent
 PROMPT_ROOT = PACKAGE_ROOT / 'prompts'
 USER_PROMPT_ROOT = Path(os.environ.get('APPDATA') or Path.home() / '.config') / 'IA' / 'ia-learning-core' / 'prompts'
 PROMPT_DIR_ENV = 'IA_PROMPT_DIR'
-PROMPT_NAMES = ('annotation.txt', 'explanation.txt')
+PROMPT_NAMES = ('annotation.txt', 'explanation.txt', 'detail.txt', 'followup.txt')
 
 
 def is_source_checkout():
