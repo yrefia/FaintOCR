@@ -36,4 +36,4 @@ Demo 只需要 Qt 界面，见 `requirements-demo.txt`（`PySide6-Essentials==6.
 
 提示词位置按 `ia_learning_core.prompt_dir()` 解析：`IA_PROMPT_DIR` 环境变量 → 源码检出时的包内 `prompts/`（改动随 Git 记录）→ 安装后的用户目录 `%APPDATA%\IA\ia-learning-core\prompts\`（首次从包内默认值复制）。Demo 使用当前编辑区草稿，正式版只读取已保存的文件。安装包更新时保留用户修改的提示词。
 
-Demo 与 FaintOCR 共用[本地密钥配置](../../README.md#deepseek-api-key)。启动时读取，默认打码只读。点击「显示」后可编辑，按回车、移开焦点或点击「隐藏」自动保存。清空后不会回退到其他密钥。
+Demo 与 FaintOCR 共用[本地密钥配置](../../README.md#deepseek-api-key)。启动时读取，默认打码只读。点击「显示」只能查看。请手动编辑本地密钥文件后重启程序。

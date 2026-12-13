@@ -206,7 +206,7 @@ class AnnotationWindow(QWidget):
         splitter.addWidget(panel)
         splitter.setSizes([420, 700])
         root.addWidget(splitter)
-        self.status = QLabel('先标注，点击后按需解释；同一文本内缓存解释。点击显示可编辑密钥，编辑完成后自动保存到本地。')
+        self.status = QLabel('先标注，点击后按需解释；同一文本内缓存解释。密钥只读，请在本地配置文件中修改。')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
         root.addWidget(self.status)
@@ -453,7 +453,7 @@ class AnnotationWindow(QWidget):
     def input_api_key(self):
         key = self.key.text().strip()
         if not key:
-            raise ValueError('请输入 API Key；请求仅使用输入框中的密钥。')
+            raise ValueError('请在本地配置文件中填写 API Key 并重启程序。')
         return key
 
     def poll(self):

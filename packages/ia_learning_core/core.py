@@ -6,7 +6,6 @@ import json
 import os
 import queue
 import re
-import tempfile
 import threading
 import time
 from typing import TypedDict
@@ -63,10 +62,6 @@ def load_deepseek_api_key(config_path=None):
     if path is None:
         raise ValueError(f'缺少 deepseek_api_key.json：请设置 {API_KEY_ENV}，或在 {USER_CONFIG_PATH} '
                          '或仓库根目录创建该文件并填写 api_key。')
-    return _validated_key(_read_settings(path).get('api_key'))
-
-
-def _read_settings(path):
     try:
         content = path.read_text(encoding='utf-8-sig')
     except FileNotFoundError:
@@ -79,7 +74,7 @@ def _read_settings(path):
         raise ValueError('deepseek_api_key.json 不是有效的 JSON，请检查格式。') from None
     if not isinstance(settings, dict):
         raise ValueError('请在 deepseek_api_key.json 中填写非空字符串 api_key，或使用离线演示。')
-    return settings
+    return _validated_key(settings.get('api_key'))
 
 
 def local_key_path():
@@ -87,24 +82,6 @@ def local_key_path():
     if configured:
         return Path(configured)
     return next((path for path in config_candidates() if path.is_file()), USER_CONFIG_PATH)
-
-
-def save_deepseek_api_key(value):
-    """Update only api_key. An empty value explicitly clears the local credential."""
-    key = _validated_key(value) if value.strip() else ''
-    path = local_key_path()
-    settings = _read_settings(path) if path.exists() else {}
-    settings['api_key'] = key
-    path.parent.mkdir(parents=True, exist_ok=True)
-    stream = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False)
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            json.dump(settings, stream, ensure_ascii=False, indent=2)
-            stream.write('\n')
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 API_VERSION = 1

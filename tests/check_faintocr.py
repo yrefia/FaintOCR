@@ -97,7 +97,8 @@ def main():
             module.setup_logging()
             module.load_system_fonts()
             module.set_windows_app_user_model_id()
-            ui = module.FaintOCRApplication()
+            with patch.dict(os.environ, {'IA_LEARNING_CONFIG_PATH': str(directory / 'key.json'), 'DEEPSEEK_API_KEY': ''}):
+                ui = module.FaintOCRApplication()
             try:
                 # Onboarding and GitLab are outside this local compatibility check.
                 with patch.object(ui, 'maybe_show_tutorial'), patch.object(

@@ -49,6 +49,12 @@ class DemoTests(unittest.TestCase):
         cls.module = runpy.run_path(str(ROOT / 'projects/faintocr-demo/main.py'))
 
     def setUp(self):
+        key_folder = tempfile.TemporaryDirectory()
+        self.addCleanup(key_folder.cleanup)
+        self.key_path = Path(key_folder.name) / 'deepseek_api_key.json'
+        key_env = patch.dict(os.environ, {core.CONFIG_PATH_ENV: str(self.key_path), core.API_KEY_ENV: ''})
+        key_env.start()
+        self.addCleanup(key_env.stop)
         self.errors = []
         self.hook = patch.object(sys, 'excepthook', lambda *args: self.errors.append(args))
         self.hook.start()
@@ -654,49 +660,54 @@ class DemoTests(unittest.TestCase):
             with patch.object(w.core, 'transport') as transport:
                 w.submit()
                 self.assertFalse(w.busy)
-                self.assertIn('请输入 API Key', w.status.text())
+                self.assertIn('请在本地配置文件中填写 API Key', w.status.text())
                 w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
                 w.select_item(0)
-                self.assertIn('请输入 API Key', w.details.text())
+                self.assertIn('请在本地配置文件中填写 API Key', w.details.text())
                 transport.assert_not_called()
 
-    def test_key_native_editing(self):
+    def test_key_is_read_only_even_when_visible(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
-        edit = self.window.key
-        edit.setText('abcdefgh1234567890wxyz')
-        self.assertTrue(edit.isReadOnly())
-        edit.selectAll()
-        QTest.keyClicks(edit, 'blocked')
-        self.assertEqual(edit.text(), 'abcdefgh1234567890wxyz')
-        edit.visibility_button.click()
-        self.assertFalse(edit.isReadOnly())
-        edit.setFocus()
-        edit.setCursorPosition(10)
-        QTest.keyClicks(edit, 'AB')
-        self.assertEqual(edit.text(), 'abcdefgh12AB34567890wxyz')
-        self.assertEqual(len(edit.displayText()), len(edit.text()))
-        edit.setSelection(8, 4)
-        QTest.keyClicks(edit, 'Z')
-        self.assertEqual(edit.text(), 'abcdefghZ34567890wxyz')
-        QTest.keyClick(edit, Qt.Key_Backspace)
-        self.assertEqual(edit.text(), 'abcdefgh34567890wxyz')
-        edit.selectAll()
-        QTest.keyClick(edit, Qt.Key_Delete)
-        self.assertEqual(edit.text(), '')
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'keys.json'
-            with patch.dict(os.environ, {core.CONFIG_PATH_ENV: str(path)}):
-                edit.visibility_button.click()
-                self.assertEqual(json.loads(path.read_text())['api_key'], '')
-                edit.visibility_button.click()
-                QTest.keyClicks(edit, 'replacement')
-                QTest.keyClick(edit, Qt.Key_Return)
-                self.assertEqual(type(edit)().text(), 'replacement')
-                edit.visibility_button.click()
-                self.assertTrue(edit.isReadOnly())
 
-    def test_key_visibility_toggle_preserves_editing(self):
+        edit = self.window.key
+        for _ in range(2):
+            self.assertTrue(edit.isReadOnly())
+            edit.selectAll()
+            QTest.keyClicks(edit, 'blocked')
+            QTest.keyClick(edit, Qt.Key_Delete)
+            self.assertEqual(edit.text(), 'startup-test-key-1234')
+            edit.visibility_button.click()
+        self.assertFalse(self.key_path.exists())
+
+    def test_key_clear_focus_loss_and_close_never_write_configuration(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        for content in (b'{"api_key":"sample-key","other":42}', b'{', None):
+            with self.subTest(content=content):
+                self.key_path.unlink(missing_ok=True)
+                if content is not None:
+                    self.key_path.write_bytes(content)
+                edit = type(self.window.key)()
+                edit.show()
+                edit.setFocus()
+                self.app.processEvents()
+                self.assertEqual(edit.text(), 'sample-key' if content and content.endswith(b'}') else '')
+                edit.visibility_button.click()
+                edit.setText('replacement')
+                edit.clear()
+                QTest.keyClick(edit, Qt.Key_Return)
+                edit.clearFocus()
+                edit.visibility_button.click()
+                edit.close()
+                self.app.processEvents()
+                if content is None:
+                    self.assertFalse(self.key_path.exists())
+                else:
+                    self.assertEqual(self.key_path.read_bytes(), content)
+
+    def test_key_visibility_toggle_preserves_selection(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
         edit = self.window.key
