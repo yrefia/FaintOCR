@@ -7,7 +7,7 @@ from PySide6.QtGui import QCursor, QShortcut
 from PySide6.QtWidgets import QWidget, QToolButton
 
 from . import core
-from .explanations import DiscussionPanel, Preview
+from .explanations import DetailCard, DiscussionPanel, Preview
 from .view import AnnotatedTextView
 
 
@@ -16,6 +16,24 @@ def _distance_squared(point, rect):
     dx = max(rect.left() - point.x(), 0, point.x() - rect.right())
     dy = max(rect.top() - point.y(), 0, point.y() - rect.bottom())
     return dx * dx + dy * dy
+
+
+def _aimed_at(start, point, rect):
+    """Project the motion ray through both axes of the card, allowing a little hand drift."""
+    if _distance_squared(point, rect) >= _distance_squared(start, rect):
+        return False
+    first, last = 0.0, float('inf')
+    for origin, step, low, high in (
+        (start.x(), point.x() - start.x(), rect.left(), rect.right()),
+        (start.y(), point.y() - start.y(), rect.top(), rect.bottom()),
+    ):
+        if step == 0:
+            if not low - 12 <= origin <= high + 12:
+                return False
+        else:
+            a, b = (low - 12 - origin) / step, (high + 12 - origin) / step
+            first, last = max(first, min(a, b)), min(last, max(a, b))
+    return first <= last
 
 
 class _CardPointer(QObject):
@@ -28,6 +46,7 @@ class _CardPointer(QObject):
         self.timer.setInterval(32)
         self.timer.timeout.connect(self.check)
         subtitle.preview.installEventFilter(self)
+        subtitle.detail.installEventFilter(self)
         subtitle.panel.installEventFilter(self)
 
     def eventFilter(self, card, event):
@@ -35,10 +54,10 @@ class _CardPointer(QObject):
             # Each level has a new starting point, including a click on the preview.
             self.card = card
             self.previous = QCursor.pos()
-            self.entered = False
+            self.entered = card is self.subtitle.detail and card.geometry().contains(self.previous)
             self.deadline = None
             self.timer.start()
-        elif event.type() == QEvent.Hide:
+        elif event.type() == QEvent.Hide and card is getattr(self, 'card', None):
             self.timer.stop()
         return False
 
@@ -74,9 +93,7 @@ class _CardPointer(QObject):
         # underline to a phrase. Keep a vertical path to the original preview.
         delta = point - self.previous
         target = self.card.geometry()
-        return abs(delta.y()) >= abs(delta.x()) and _distance_squared(point, target) < _distance_squared(
-            self.previous, target
-        )
+        return abs(delta.y()) >= abs(delta.x()) and _aimed_at(self.previous, point, target)
 
     def check(self):
         point, previous = QCursor.pos(), self.previous
@@ -85,9 +102,9 @@ class _CardPointer(QObject):
             # Relayouts and slide animations are not pointer exits.
             return
         target = self.card.geometry()
-        if self.card is self.subtitle.panel and self.card.slide.state() == QAbstractAnimation.Running:
+        if self.card is not self.subtitle.preview and self.card.slide.state() == QAbstractAnimation.Running:
             target = self.card.slide.endValue()
-        if target.contains(point):
+        if target.contains(point) or (self.card is self.subtitle.detail and self.card.geometry().contains(point)):
             self.entered = True
             self.deadline = None
         elif self.entered:
@@ -98,9 +115,10 @@ class _CardPointer(QObject):
             now = monotonic()
             # Renew the crossing grace only while making progress. Small sideways
             # corrections are fine, but turning away or stopping closes the card.
-            if _distance_squared(point, target) < _distance_squared(previous, target):
-                over_mark = self.card is self.subtitle.preview and self.over_another_mark(point)
-                self.deadline = now + (0.12 if over_mark else 0.32)
+            if _aimed_at(previous, point, target):
+                # A short pause over another mark means switching entries. In the
+                # empty gap allow more time for a slow or diagonal crossing.
+                self.deadline = now + (0.14 if self.over_another_mark(point) else 0.32)
             elif point != previous:
                 limit = now + 0.12
                 if self.deadline is None or self.deadline > limit:
@@ -192,6 +210,8 @@ class LearningWidget(QWidget):
         self.last_key = None
         self.waiting_detail = False
         self.preview = Preview(self.window())
+        self.detail = DetailCard(self.window())
+        self.detail.dismissed.connect(self.dismiss)
         self.panel = DiscussionPanel(self.window())
         self.panel.dismissed.connect(self.dismiss)
         QShortcut(Qt.Key_Escape, self, activated=self.dismiss)
@@ -199,7 +219,7 @@ class LearningWidget(QWidget):
         self.panel_button = QToolButton(self)
         self.panel_button.setCheckable(True)
         self.panel_button.setText('详解')
-        self.panel_button.setToolTip('打开或收起详解与追问')
+        self.panel_button.setToolTip('打开或收起详解')
         self.panel_button.setCursor(Qt.PointingHandCursor)
         self.panel_button.setStyleSheet("""
             QToolButton {color:#dbdbef; background:#333647; border:1px solid #515468;
@@ -231,13 +251,20 @@ class LearningWidget(QWidget):
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.ActivationChange and self.isActiveWindow() and hasattr(self, 'panel'):
+            self.detail.keep_above()
             self.panel.keep_above()
 
     def request_hover(self):
         # Moving to a detail panel can cross unrelated words. Let the card timer
         # decide whether the pointer actually stopped on another annotation.
         view = self.view
-        if not view.isVisible() or self.panel.isVisible() or self.waiting_detail or view.pointer is None:
+        if (
+            not view.isVisible()
+            or self.detail.isVisible()
+            or self.panel.isVisible()
+            or self.waiting_detail
+            or view.pointer is None
+        ):
             return
         point = view.mapFromGlobal(view.pointer)
         number = view.target_at(point)
@@ -270,9 +297,9 @@ class LearningWidget(QWidget):
             )
         if number is not None:
             self.selected.emit(number, False)
-            self.panel_button.setChecked(self.panel.isVisible())
+            self.panel_button.setChecked(self.detail.isVisible())
         else:
-            self.panel.show_empty()
+            self.detail.show_empty()
 
     def set_content(self, source, items, enabled=None):
         # Remap before geometry changes can synchronously trigger resize/move events.
@@ -323,6 +350,8 @@ class LearningWidget(QWidget):
         self.waiting_detail = False
         self.panel_button.setChecked(False)
         self.preview.hide()
+        self.detail.slide.stop()
+        self.detail.hide()
         self.panel.slide.stop()
         self.panel.hide()
         self.dismissed.emit()
@@ -344,6 +373,8 @@ class LearningWidget(QWidget):
         anchor = self.anchor()
         if self.panel.isVisible():
             self.panel.place(anchor if anchor is not None else self.window().frameGeometry())
+        elif self.detail.isVisible() and (anchor is not None or self.current is None):
+            self.detail.place(anchor if anchor is not None else self.window().frameGeometry())
         elif anchor is None and self.current is not None:
             self.dismiss()
         elif self.preview.isVisible():

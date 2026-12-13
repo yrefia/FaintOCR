@@ -3,7 +3,7 @@
 import re
 import sys
 
-from PySide6.QtCore import Qt, QPoint, QRect, QPropertyAnimation, QEasingCurve, Signal
+from PySide6.QtCore import Qt, QPoint, QRect, QSize, QPropertyAnimation, QEasingCurve, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -16,7 +16,7 @@ from PySide6.QtGui import (
     QTextBlockFormat,
     QTextCharFormat,
 )
-from PySide6.QtWidgets import QWidget, QLabel, QLineEdit, QPushButton, QTextBrowser, QVBoxLayout, QHBoxLayout
+from PySide6.QtWidgets import QWidget, QLabel, QLineEdit, QPushButton, QTextBrowser, QVBoxLayout, QHBoxLayout, QLayout
 
 from .core import preview_fields
 from .entries import EntryWriter, grammar_label
@@ -34,15 +34,15 @@ def plain(parent):
 
 
 class FloatingCard(QWidget):
-    def __init__(self, parent, preview=False):
+    def __init__(self, parent, passive=False):
         flags = Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-        if preview:
+        if passive:
             flags |= Qt.WindowDoesNotAcceptFocus
         super().__init__(parent, flags)
-        self.preview = preview
+        self.passive = passive
         self.accent = QColor()
         self.setAttribute(Qt.WA_TranslucentBackground)
-        if preview:
+        if passive:
             self.setAttribute(Qt.WA_ShowWithoutActivating)
             self.setCursor(Qt.PointingHandCursor)
         self.box = QVBoxLayout(self)
@@ -66,14 +66,14 @@ class FloatingCard(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         rect = self.rect().adjusted(1, 1, -1, -1)
         fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        alpha = 240 if self.preview else 252
+        alpha = 240 if self.passive else 252
         for stop, color in enumerate(SHELL):
             fill.setColorAt(stop, rgba(color, alpha))
         painter.setBrush(fill)
-        painter.setPen(rgba(self.accent, 145 if self.preview else 65))
+        painter.setPen(rgba(self.accent, 145 if self.passive else 65))
         painter.drawRoundedRect(rect, 17, 17)
         tint = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        tint.setColorAt(0, rgba(self.accent, 30 if self.preview else 16))
+        tint.setColorAt(0, rgba(self.accent, 30 if self.passive else 16))
         tint.setColorAt(0.85, rgba(self.accent, 0))
         painter.setPen(Qt.NoPen)
         painter.setBrush(tint)
@@ -134,10 +134,25 @@ class Preview(FloatingCard):
         self.show()
 
     def place(self, anchor):
-        y = anchor.top() - self.height() - 14
-        if y < available(anchor).top():
-            y = anchor.bottom() + 14
-        self.move(clamp(self, anchor, anchor.center().x() - self.width() // 2, y))
+        above, _ = card_space(anchor)
+        self.move(card_position(self.size(), anchor, above))
+
+
+GAP = 10
+
+
+def card_space(anchor):
+    """Both reading layers open on the same side of the selected text."""
+    area = available(anchor)
+    above = anchor.top() - GAP - area.top()
+    below = area.bottom() - anchor.bottom() - GAP
+    use_top = above >= min(330, below)
+    return use_top, above if use_top else below
+
+
+def card_position(card, anchor, above):
+    y = anchor.top() - GAP - card.height() if above else anchor.bottom() + GAP + 1
+    return clamp(card, anchor, anchor.center().x() - card.width() // 2, y)
 
 
 def available(anchor):
@@ -154,6 +169,8 @@ def clamp(widget, anchor, x, y):
 
 
 class Transcript(QTextBrowser):
+    wide = False
+
     def loadResource(self, kind, url):
         # Model output is untrusted. Do not resolve local or remote Markdown images.
         return None
@@ -173,7 +190,7 @@ class Transcript(QTextBrowser):
             style.setForeground(question_color)
             cursor.insertText('你  ·  ' + text, style)
         elif isinstance(text, dict):
-            EntryWriter(cursor, self.window().accent).render(text)
+            EntryWriter(cursor, self.window().accent, wide=self.wide).render(text)
         else:
             start = cursor.position()
             cursor.insertMarkdown(text, QTextDocument.MarkdownFeature.MarkdownNoHTML)
@@ -218,23 +235,12 @@ class Transcript(QTextBrowser):
         bar.setValue(bar.maximum() if at_bottom else position)
 
 
-class QuestionInput(QLineEdit):
-    activated = Signal()
-
-    def mousePressEvent(self, event):
-        super().mousePressEvent(event)
-        if event.button() == Qt.LeftButton:
-            self.activated.emit()
-
-
-class DiscussionPanel(FloatingCard):
-    asked = Signal(str)
+class EntryCard(FloatingCard):
     dismissed = Signal()
 
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setWindowTitle('FaintOCR · 详解与追问')
-        self._stream_start = None
+    def __init__(self, parent, *, passive):
+        super().__init__(parent, passive=passive)
+        self.setCursor(Qt.ArrowCursor)
         self.setStyleSheet("""
             QLabel, QTextBrowser, QLineEdit, QPushButton {color:#f5f6fa;font:15px "Microsoft YaHei UI";}
             QTextBrowser {font:16px "Segoe UI";background:transparent;border:0;border-top:1px solid #3b3d4e;
@@ -265,60 +271,43 @@ class DiscussionPanel(FloatingCard):
         self.log.setOpenLinks(False)
         self.log.setOpenExternalLinks(False)
         self.box.addWidget(self.log, 3)
-        self.ai = QWidget()
-        chat_box = QVBoxLayout(self.ai)
-        chat_box.setContentsMargins(0, 0, 0, 0)
-        chat_box.setSpacing(5)
-        chat_header = QHBoxLayout()
-        self.chat_title = QLabel('AI 追问')
-        self.fold = QPushButton('收起')
-        self.fold.setCursor(Qt.PointingHandCursor)
-        self.fold.setStyleSheet('font-size:13px;padding:3px 10px;')
-        self.fold.clicked.connect(self.collapse_ai)
-        chat_header.addWidget(self.chat_title, 1)
-        chat_header.addWidget(self.fold)
-        chat_box.addLayout(chat_header)
-        self.chat_log = Transcript(self.ai)
-        self.chat_log.setOpenLinks(False)
-        self.chat_log.setOpenExternalLinks(False)
-        self.chat_log.setMinimumHeight(44)
-        chat_box.addWidget(self.chat_log, 1)
-        self.box.addWidget(self.ai, 2)
-        self.ai.hide()
         self.status = plain(self)
         self.status.setStyleSheet('color:#c8c9de;font-size:13px;')
-        self.box.addWidget(self.status)
-        row = QHBoxLayout()
-        self.input = QuestionInput()
-        self.input.setMaxLength(1000)
-        self.input.activated.connect(self.expand_ai)
-        self.input.textEdited.connect(self.expand_ai)
-        self.send = QPushButton('发送')
-        row.addWidget(self.input, 1)
-        row.addWidget(self.send)
-        self.box.addLayout(row)
-        self.input.returnPressed.connect(self.submit)
-        self.send.clicked.connect(self.submit)
         QShortcut(Qt.Key_Escape, self, activated=self.dismissed.emit)
         self.slide = QPropertyAnimation(self, b'geometry', self)
-        self.slide.setDuration(210)
+        self.slide.setDuration(190)
         self.slide.setEasingCurve(QEasingCurve.OutCubic)
 
-    def submit(self):
-        if self.send.isEnabled():
-            self.asked.emit(self.input.text().strip() if self._detail_ready else '')
+    def transition(self, dest, origin=None):
+        if origin is not None and self.slide.state() == self.slide.State.Running and self.slide.endValue() == dest:
+            return
+        self.slide.stop()
+        if origin is None or origin == dest:
+            self.setGeometry(dest)
+        else:
+            frames = [(0.0, origin), (1.0, dest)]
+            if self.passive and dest.width() > origin.width():
+                # Widen first, then reveal the rest of the entry away from the text.
+                middle = QRect(dest)
+                middle.setHeight(round(origin.height() * 0.7 + dest.height() * 0.3))
+                if dest.bottom() == origin.bottom():
+                    middle.moveBottom(dest.bottom())
+                frames.insert(1, (0.65, middle))
+            self.slide.setKeyValues(frames)
+            self.slide.start()
 
-    def expand_ai(self):
-        if not self.input.isHidden():
-            self.ai.show()
-            self.send.show()
-            if not self.offline:
-                self.input.setFocus(Qt.MouseFocusReason)
-
-    def collapse_ai(self):
-        self.ai.hide()
-        self.send.setVisible(self._retry)
-        self.input.clearFocus()
+    def set_entry(self, item):
+        fields = preview_fields(item)
+        self.theme(item, fields)
+        self.log.clear()
+        self.status.hide()
+        pos = grammar_label(fields.get('pos', '')) if item['category'] == 'word' else ''
+        line = [LABELS[item['category']], pos, fields.get('zh')]
+        if not fields:
+            line.append(item['subtype'])
+        self.meta.setText('  ·  '.join(filter(None, line)))
+        self.meta.show()
+        return fields
 
     def closeEvent(self, event):
         self.dismissed.emit()
@@ -342,7 +331,29 @@ class DiscussionPanel(FloatingCard):
 
             windll.user32.SetWindowPos(c_void_p(int(self.winId())), c_void_p(-1), 0, 0, 0, 0, 0x0013)
 
+
+class DetailCard(EntryCard):
+    """Scrollable dictionary popup anchored to the annotation, without a chat editor."""
+
+    retried = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent, passive=True)
+        self.setWindowTitle('FaintOCR · 详解')
+        self.box.setSizeConstraint(QLayout.SetNoConstraint)
+        self.box.setContentsMargins(17, 12, 17, 14)
+        self.box.setSpacing(5)
+        self.log.setMinimumHeight(44)
+        self.log.setFocusPolicy(Qt.NoFocus)
+        self.box.addWidget(self.status)
+        self.retry = QPushButton('重试')
+        self.retry.clicked.connect(self.retried.emit)
+        self.box.addWidget(self.retry, 0, Qt.AlignRight)
+        self._anchor = None
+        self._entry = None
+
     def show_empty(self):
+        self._entry = None
         self.accent = QColor('#cecce9')
         self.title.setText('选择学习元素')
         self.title.setStyleSheet('color:#cecce9;font:600 19px "Microsoft YaHei UI";')
@@ -351,40 +362,113 @@ class DiscussionPanel(FloatingCard):
         self.log.clear()
         self.log.append_message('点击字幕中的单词、表达或语法标注，查看详细解释。')
         self.status.hide()
-        self.ai.hide()
-        self.input.hide()
-        self.send.hide()
+        self.retry.hide()
         self.place(self.parentWidget().frameGeometry())
         self.show()
 
+    def present(self, item, anchor, origin):
+        self._entry = None
+        fields = self.set_entry(item)
+        # Retain the first layer until the stream supplies the corresponding fields.
+        if item['category'] == 'grammar':
+            self._preview = {'grammar': {'name': fields.get('pos'), 'rule': fields.get('zh')}}
+        else:
+            self._preview = {'senses': [dict(fields, role='context')]}
+        self.retry.hide()
+        if origin is None:
+            above, _ = card_space(anchor)
+            size = QSize(min(354, available(anchor).width()), 112)
+            origin = QRect(card_position(size, anchor, above), size)
+        self.place(anchor, origin)
+        self.show()
+
+    def place(self, anchor, origin=None):
+        self._anchor = QRect(anchor)
+        above, space = card_space(anchor)
+        width = min(688, available(anchor).width())
+        if self.log.wide != (width >= 580):
+            self.log.wide = width >= 580
+            if self._entry:
+                self.log.replace_answer(0, self._entry, follow=False)
+        # Keep the near edge fixed as fields arrive. Scroll long entries within the card.
+        self.log.document().setTextWidth(width - 54)
+        content = int(self.log.document().size().height()) + 13
+        self.box.invalidate()
+        chrome = self.box.minimumHeightForWidth(width) - self.log.minimumHeight()
+        floor = max(158, origin.height()) if origin else 158
+        height = min(max(140, space), 324 if self.log.wide else 420, max(floor, chrome + content))
+        size = QSize(width, height)
+        self.transition(QRect(card_position(size, anchor, above), size), origin)
+
+    def render(self, chat):
+        entry = chat.answer or chat.partial or self._preview
+        if not chat.answer and isinstance(chat.partial, dict):
+            if 'grammar' in entry and 'grammar' in self._preview:
+                entry = dict(entry, grammar=self._preview['grammar'] | entry['grammar'])
+            elif entry.get('senses') and entry['senses'][0]['role'] == 'context':
+                first, *rest = entry['senses']
+                entry = dict(entry, senses=[self._preview['senses'][0] | first, *rest])
+        self._entry = entry
+        self.log.replace_answer(0, entry, follow=False)
+        notice = '' if chat.answer else chat.error or '正在生成详解…'
+        self.status.setText(notice)
+        self.status.setVisible(bool(notice))
+        self.retry.setVisible(bool(chat.error and not chat.answer))
+        self.place(self._anchor, self.geometry())
+
+
+class DiscussionPanel(EntryCard):
+    asked = Signal(str)
+
+    def __init__(self, parent):
+        super().__init__(parent, passive=False)
+        self.setWindowTitle('FaintOCR · AI 追问')
+        self._stream_start = None
+        self.ai = QWidget()
+        chat_box = QVBoxLayout(self.ai)
+        chat_box.setContentsMargins(0, 0, 0, 0)
+        chat_box.setSpacing(5)
+        self.chat_title = QLabel('AI 追问')
+        chat_box.addWidget(self.chat_title)
+        self.chat_log = Transcript(self.ai)
+        self.chat_log.setOpenLinks(False)
+        self.chat_log.setOpenExternalLinks(False)
+        self.chat_log.setMinimumHeight(44)
+        chat_box.addWidget(self.chat_log, 1)
+        self.box.addWidget(self.ai, 2)
+        self.box.addWidget(self.status)
+        row = QHBoxLayout()
+        self.input = QLineEdit()
+        self.input.setMaxLength(1000)
+        self.send = QPushButton('发送')
+        row.addWidget(self.input, 1)
+        row.addWidget(self.send)
+        self.box.addLayout(row)
+        self.input.returnPressed.connect(self.submit)
+        self.send.clicked.connect(self.submit)
+
+    def submit(self):
+        if self.send.isEnabled():
+            self.asked.emit(self.input.text().strip() if self._detail_ready else '')
+
     def present(self, item, anchor, origin, offline, draft=''):
-        fields = preview_fields(item)
-        self.theme(item, fields)
-        self._retry = False
+        self.set_entry(item)
         self.offline = offline
         self._detail_ready = False
         self._stream_start = None
-        self.log.clear()
         self.chat_log.clear()
-        self.ai.hide()
         self.input.setText(draft)
         self.input.setReadOnly(offline)
-        self.input.setPlaceholderText('离线演示 · 查看 AI 面板' if offline else '向 AI 提问…')
+        self.input.setPlaceholderText('离线演示' if offline else '向 AI 提问…')
         self.chat_title.setStyleSheet(f'color:{self.accent.name()};font-weight:600;')
         self.chat_log.setPlaceholderText(
             '离线示例不发送请求。联网标注后可继续提问。' if offline else '结合当前原句和详解，追问用法、搭配或例句。'
         )
-        pos = grammar_label(fields.get('pos', '')) if item['category'] == 'word' else ''
-        line = [LABELS[item['category']], pos, fields.get('zh')]
-        if not fields:
-            line.append(item['subtype'])
-        self.meta.setText('  ·  '.join(filter(None, line)))
-        self.meta.show()
         self.send.setStyleSheet(f'QPushButton:enabled {{background:{self.accent.name()};color:#141621;}}')
-        self.input.show()
-        self.send.hide()
         self.place(anchor, origin)
         self.show()
+        if not offline:
+            self.input.setFocus(Qt.MouseFocusReason)
 
     def place(self, anchor, origin=None):
         self.slide.stop()
@@ -410,14 +494,8 @@ class DiscussionPanel(FloatingCard):
                 y = shell.top() - height if above >= below else shell.bottom() + 1
             elif anchor.center().x() > area.center().x():
                 x = area.left()
-        self.resize(width, height)
-        dest = clamp(self, anchor, x, y)
-        if origin is None:
-            self.move(dest)
-        else:
-            self.slide.setStartValue(origin)
-            self.slide.setEndValue(QRect(dest, self.size()))
-            self.slide.start()
+        size = QSize(width, height)
+        self.transition(QRect(clamp(size, anchor, x, y), size), origin)
 
     def render_chat(self, chat):
         if self._stream_start is None:
@@ -447,9 +525,7 @@ class DiscussionPanel(FloatingCard):
         progress = '正在生成回答…' if chat.question else '正在生成详解…'
         self.status.setText(chat.error or (progress if chat.pending else ''))
         self.status.setVisible(bool(self.status.text()))
-        self._retry = bool(chat.error)
-        self.send.setText('重试' if self._retry else '发送')
-        self.send.setVisible(not self.ai.isHidden() or self._retry)
+        self.send.setText('重试' if chat.error else '发送')
         self.send.setEnabled(not self.offline and not chat.pending)
         self.input.setEnabled(not (chat.pending and chat.question))
         if chat.question:

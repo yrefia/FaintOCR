@@ -186,12 +186,12 @@ class LearningIntegrationTests(unittest.TestCase):
         widget = self.adapter.widget
         self.assertTrue(widget.isVisible())
         handles = {ocr.capture_window_id(self.host)}
-        for card in (widget.preview, widget.panel):
+        for card in (widget.preview, widget.detail, widget.panel):
             self.assertTrue(card.isHidden())
             self.assertIsNotNone(card.windowHandle())
             handles.add(int(card.windowHandle().winId()))
         self.assertNotIn(0, handles)
-        self.assertEqual(len(handles), 3)
+        self.assertEqual(len(handles), 4)
         for child in (widget, widget.view, self.adapter.study_button, widget.panel_button):
             self.assertIsNone(child.windowHandle(), type(child).__name__)
             self.assertFalse(child.testAttribute(Qt.WA_NativeWindow))
@@ -221,7 +221,7 @@ class LearningIntegrationTests(unittest.TestCase):
                 [w.view.source[a:b] for a, b in visible['ranges']], [SAMPLE[a:b] for a, b in item['ranges']]
             )
         self.assertEqual(json.loads(self.calls[0][1]['messages'][1]['content']), {'english': SAMPLE})
-        self.assertEqual(self.exclude.call_count, 2)
+        self.assertEqual(self.exclude.call_count, 3)
         self.assertEqual(application_version(), (ROOT / 'VERSION').read_text().strip())
         self.assertIn(application_version(), standalone.windowTitle())
         self.assertIn(application_version(), ocr.I18n.get('app_title'))
@@ -255,9 +255,11 @@ class LearningIntegrationTests(unittest.TestCase):
         self.assertIn('及物', w.preview.meta.text())
         self.assertEqual(len(self.calls), 1)
         QTest.mouseClick(w.view, Qt.LeftButton, pos=point)
-        self.wait_for(lambda: w.panel.send.isEnabled() and w.panel.isVisible())
-        self.assertFalse(w.panel.ai.isVisible())
-        QTest.mouseClick(w.panel.input, Qt.LeftButton)
+        self.wait_for(lambda: w.detail.isVisible() and w.detail.log.toPlainText() == 'context answer')
+        self.assertTrue(w.panel.isHidden())
+        self.assertFalse(w.panel.input.isVisible())
+        QTest.mouseClick(w.view, Qt.LeftButton, pos=point)
+        self.assertTrue(w.detail.isHidden())
         self.assertTrue(w.panel.ai.isVisible())
         self.assertEqual(len(self.calls), 2)
         self.assertIs(w.panel.parentWidget(), self.host)

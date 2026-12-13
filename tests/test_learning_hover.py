@@ -97,6 +97,7 @@ class CardPointerTests(unittest.TestCase):
         self.assertIsNone(w.current)
         self.assertTrue(w.preview.isHidden())
         self.assertTrue(w.panel.isHidden())
+        self.assertTrue(w.detail.isHidden())
         self.assertFalse(w.panel_button.isChecked())
         self.assertFalse(w._card_pointer.timer.isActive())
 
@@ -109,6 +110,7 @@ class CardPointerTests(unittest.TestCase):
         self.move(self.position(1) + QPoint(1, 0))
         self.assertTrue(w.preview.isVisible())
         self.assertTrue(w.panel.isHidden())
+        self.assertTrue(w.detail.isHidden())
         self.assertEqual(requests, [1])
         w.dismiss()
         self.controller.render()
@@ -151,9 +153,9 @@ class CardPointerTests(unittest.TestCase):
         clicks = []
         w.selected.connect(lambda number, double: clicks.append((number, double)))
         self.click(1)
-        self.assertTrue(w.panel.isVisible())
+        self.assertTrue(w.detail.isVisible())
         self.assertTrue(w.preview.isHidden())
-        self.assertFalse(w.panel.ai.isVisible())
+        self.assertFalse(w.panel.isVisible())
         self.click(1)
         self.assertTrue(w.panel.ai.isVisible())
         w.dismiss()
@@ -161,10 +163,10 @@ class CardPointerTests(unittest.TestCase):
         self.assertTrue(w.panel.ai.isVisible())
         self.assertEqual(clicks, [(1, False), (1, False), (0, True)])
 
-    def test_passing_other_marks_toward_detail_preserves_selection_and_draft(self):
+    def test_passing_other_marks_toward_chat_preserves_selection_and_draft(self):
         w = self.widget
         self.hover()
-        self.click()
+        self.click(double=True)
         w.panel.input.setText('常见搭配')
         for number in (1, 2):
             self.sample(self.hover(number))
@@ -181,19 +183,19 @@ class CardPointerTests(unittest.TestCase):
         w = self.widget
         self.click()
         self.sample(self.hover(1))
-        self.assertTrue(w.panel.isVisible())
+        self.assertTrue(w.detail.isVisible())
         self.sample(self.cursor.return_value, 0.4)
         self.assertEqual(w.current, 1)
         self.assertTrue(w.preview.isVisible())
-        self.assertTrue(w.panel.isHidden())
+        self.assertTrue(w.detail.isHidden())
 
     def test_leaving_detail_straight_onto_another_mark_shows_its_preview(self):
         w = self.widget
         self.click()
-        w.panel.slide.setCurrentTime(w.panel.slide.duration())
-        self.sample(w.panel.geometry().center())
+        w.detail.slide.setCurrentTime(w.detail.slide.duration())
+        self.sample(w.detail.geometry().center())
         self.sample(self.hover(1))
-        self.assertTrue(w.panel.isHidden())
+        self.assertTrue(w.detail.isHidden())
         self.assertEqual(w.current, 1)
         self.assertTrue(w.preview.isVisible())
 
@@ -247,12 +249,12 @@ class CardPointerTests(unittest.TestCase):
         self.sample(w.preview.geometry().topLeft() - QPoint(2, 2))
         self.assert_dismissed()
 
-    def test_crossing_toward_detail_allows_diagonal_motion_but_not_stopping_in_gap(self):
+    def test_crossing_toward_chat_allows_diagonal_motion_but_not_stopping_in_gap(self):
         w = self.widget
         for left, direction in ((230, 1), (1320, -1)):
             with self.subTest(direction=direction):
                 w.move(left, 410)
-                start = self.click(number=1)
+                start = self.click(number=1, double=True)
                 for step in range(1, 5):
                     self.sample(start + QPoint(direction * 40, -35) * step, 0.2)
                     self.assertTrue(w.panel.isVisible())
@@ -265,15 +267,17 @@ class CardPointerTests(unittest.TestCase):
         origin = w.preview.geometry().center()
         self.sample(origin)
         QTest.mouseClick(w.preview, Qt.LeftButton, pos=w.preview.rect().center())
-        self.assertTrue(w.panel.isVisible())
+        self.assertTrue(w.detail.isVisible())
         self.sample(origin, 1)
-        self.sample(origin + QPoint(65, 40))
-        w.panel.slide.setCurrentTime(w.panel.slide.duration())
-        self.sample(w.panel.geometry().center())
+        self.sample(origin + QPoint(65, 0))
+        w.detail.slide.setCurrentTime(w.detail.slide.duration())
+        self.sample(w.detail.geometry().center())
         self.controller.render()
-        self.sample(w.panel.geometry().bottomRight() - QPoint(15, 15), 2)
-        self.assertTrue(w.panel.isVisible())
+        self.sample(w.detail.geometry().bottomRight() - QPoint(15, 15), 2)
+        self.assertTrue(w.detail.isVisible())
         self.sample(origin)
+        self.assertTrue(w.detail.isVisible())
+        self.sample(w.detail.geometry().topLeft() - QPoint(3, 3))
         self.assert_dismissed()
         button = w.panel_button
         clicks = []
@@ -283,7 +287,7 @@ class CardPointerTests(unittest.TestCase):
         self.assertEqual(clicks, [(0, False)])
         self.sample(self.cursor.return_value + QPoint(2, 0))
         self.sample(self.cursor.return_value, 1)
-        self.assertTrue(w.panel.isVisible())
+        self.assertTrue(w.detail.isVisible())
         w.hide()
         self.assert_dismissed()
 
@@ -294,15 +298,53 @@ class CardPointerTests(unittest.TestCase):
         self.assertEqual(self.widget.current, 1)
         self.assertTrue(self.widget.preview.isVisible())
 
+    def test_turning_away_even_while_getting_closer_to_the_chat(self):
+        w = self.widget
+        start = self.click(1, double=True)
+        w.panel.slide.setCurrentTime(w.panel.slide.duration())
+        self.assertGreater(w.panel.x(), start.x())
+        # Distance to the left side decreases, but this path misses the panel.
+        for step in range(1, 4):
+            self.sample(start + QPoint(4, -34) * step, 0.08)
+        self.assert_dismissed()
+
+    def test_preview_to_detail_is_a_horizontal_expansion_with_fixed_near_edge(self):
+        w = self.widget
+        for top in (0, 600):
+            with self.subTest(top=top):
+                w.move(230, top)
+                self.hover(1)
+                origin = w.preview.geometry()
+                self.click(1)
+                slide = w.detail.slide
+                self.assertEqual(slide.startValue(), origin)
+                dest = slide.endValue()
+                self.assertGreater(dest.width() - origin.width(), dest.height() - origin.height())
+                self.assertEqual(dest.center().x(), origin.center().x())
+                self.assertFalse(dest.intersects(w.anchor()))
+                for t in (0, slide.duration() // 3, slide.duration()):
+                    slide.setCurrentTime(t)
+                    current = w.detail.geometry()
+                    if top:
+                        self.assertEqual(current.bottom(), origin.bottom())
+                    else:
+                        self.assertEqual(current.top(), origin.top())
+                    if t == slide.duration() // 3:
+                        self.assertEqual(current.width(), dest.width())
+                        self.assertLess(current.height(), dest.height())
+                self.sample(dest.center())
+                self.sample(dest.topRight() + QPoint(5, -2))
+                self.assert_dismissed()
+
     def test_empty_panel_allows_moving_from_button_to_first_selection(self):
         w = self.widget
         self.cursor.return_value = w.panel_button.mapToGlobal(w.panel_button.rect().center())
         QTest.mouseClick(w.panel_button, Qt.LeftButton)
         self.sample(w.view.mapToGlobal(w.view.rect().center()))
         self.sample(self.cursor.return_value, 1)
-        self.assertTrue(w.panel.isVisible())
+        self.assertTrue(w.detail.isVisible())
         self.click()
-        self.assertTrue(w.panel.isVisible())
+        self.assertTrue(w.detail.isVisible())
         self.assertEqual(w.current, 0)
 
     def test_preview_click_waits_for_metadata_unless_pointer_leaves(self):
@@ -326,5 +368,5 @@ class CardPointerTests(unittest.TestCase):
                 if leave:
                     self.assert_dismissed()
                 else:
-                    self.assertTrue(w.panel.isVisible())
+                    self.assertTrue(w.detail.isVisible())
                     self.assertTrue(w.preview.isHidden())

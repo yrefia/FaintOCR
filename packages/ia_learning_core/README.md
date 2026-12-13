@@ -30,7 +30,9 @@
 默认传输支持 `request_annotations(key, payload, on_delta=callback)`，回调接收累计文本；
 原有注入的双参数 transport 仍返回完整响应体。旧 revision 的增量和终态均被丢弃。
 
-## 双解速览与流式详解
+## 速览、流式详解和 AI 追问
+
+悬停、单击、再次单击或双击标注分别显示 `LearningWidget.preview`、`detail` 和 `panel`。速览和详解浮窗不获取键盘焦点。详解从速览的位置横向展开，随内容增高，长条目在窗内滚动。第三层独立显示输入框并复用同一会话中已有或正在生成的详解。
 
 `annotations` 中的每条记录可携带 `preview`。属性对象闭合后，悬停即可显示本地速览。单词使用 `ipa`、`pos`、`zh`、`en`，短语只用 `zh`、`en`，语法用 `pos`、`zh` 表示细分名称和规则。`preview_fields(item)` 和 `preview_text(item)` 过滤无关字段并限制显示长度，保留 `item['annotation']` 的原始内容。旧记录缺少速览时仍可单击请求详解。两个入口均不再自动调用独立的 `explain()`。
 

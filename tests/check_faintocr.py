@@ -109,7 +109,7 @@ def check_learning(ui, app, image, recognized, finished):
             import ctypes
             from ctypes import wintypes
 
-            for window in (ui.ball, ui.settings, ui.subtitle, widget.preview, widget.panel):
+            for window in (ui.ball, ui.settings, ui.subtitle, widget.preview, widget.detail, widget.panel):
                 hwnd = wintypes.HWND(int(window.windowHandle().winId()))
                 affinity = wintypes.DWORD()
                 assert ctypes.windll.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity))
@@ -131,10 +131,14 @@ def check_learning(ui, app, image, recognized, finished):
     assert widget.preview.isVisible() and widget.preview.body.text() == '珍视'
     assert len(calls) == 1
     QTest.mouseClick(widget.view, Qt.LeftButton, pos=point)
-    wait_for(lambda: widget.panel.isVisible() and widget.panel.send.isEnabled())
-    assert widget.panel.input.isVisible() and widget.panel.ai.isHidden()
+    wait_for(lambda: widget.detail.isVisible() and '珍惜这些时刻' in widget.detail.log.toPlainText())
+    assert widget.panel.isHidden() and not widget.panel.input.isVisible()
+    widget.detail.slide.setCurrentTime(widget.detail.slide.duration())
+    assert not widget.detail.geometry().intersects(widget.anchor())
+    assert not widget.detail.grab().isNull()
+    check_subtitle_surface()
     QTest.mouseDClick(widget.view, Qt.LeftButton, pos=point)
-    assert widget.panel.ai.isVisible()
+    assert widget.detail.isHidden() and widget.panel.ai.isVisible() and widget.panel.input.isVisible()
     assert '我珍惜这些时刻。' in widget.panel.log.toPlainText()
     assert 'cherish a moment' in widget.panel.log.toPlainText()
     assert len(calls) == 2 and calls[-1]['english'] == english
@@ -145,7 +149,7 @@ def check_learning(ui, app, image, recognized, finished):
         check_subtitle_surface(0x11 if mode == 'always' else 0)
     ui.settings.learning_mode.setCurrentIndex(0)
     assert widget.panel.isHidden() and ui.subtitle.subtitle_text.endswith(english)
-    print('PASS: threaded OCR -> dictionary -> English annotation + preview -> detail (mock DeepSeek)')
+    print('PASS: threaded OCR -> dictionary -> English annotation + preview -> detail -> AI (mock DeepSeek)')
 
 
 def main():

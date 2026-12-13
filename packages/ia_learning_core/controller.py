@@ -23,6 +23,7 @@ class LearningController(QObject):
         self.core = core.LearningCore()
         self.chats = {}
         self.chat_token = None
+        self._active = None
         self.local_answer = None
         self.layers = None
         self.document_revision = self.core.revision
@@ -35,6 +36,7 @@ class LearningController(QObject):
         subtitle.selected.connect(self.select_item)
         subtitle.dismissed.connect(self.leave_item)
         subtitle.preview.clicked.connect(self.expand_preview)
+        subtitle.detail.retried.connect(lambda: self.ask(''))
         subtitle.panel.asked.connect(self.ask)
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self.poll)
@@ -103,8 +105,9 @@ class LearningController(QObject):
 
     def leave_item(self):
         chat = self.chats.get(self.chat_token)
-        if chat is not None and not (chat.pending and chat.question):
+        if self._active is self.subtitle.panel and chat is not None and not (chat.pending and chat.question):
             chat.draft = self.subtitle.panel.input.text()
+        self._active = None
         self.chat_token = None
         self._waiting_ai = False
 
@@ -135,7 +138,7 @@ class LearningController(QObject):
         self.item_selected.emit(number)
 
     def hover_item(self, number):
-        if not 0 <= number < len(self.items) or self.subtitle.panel.isVisible() or self.subtitle.waiting_detail:
+        if not 0 <= number < len(self.items) or self._active is not None or self.subtitle.waiting_detail:
             return
         if self.subtitle.current != number:
             self._choose(number)
@@ -147,10 +150,10 @@ class LearningController(QObject):
             return
         if self.subtitle.current != number:
             self._choose(number)
-        elif self.subtitle.panel.isVisible():
-            self.subtitle.panel.expand_ai()
+        elif self._active is self.subtitle.panel:
+            self.subtitle.panel.input.setFocus()
             return
-        self._waiting_ai = double or self.subtitle.waiting_detail
+        self._waiting_ai = double or self.subtitle.waiting_detail or self._active is self.subtitle.detail
         self.expand(number)
 
     def expand(self, number):
@@ -163,31 +166,40 @@ class LearningController(QObject):
         self.subtitle.waiting_detail = False
         if anchor is None:
             anchor = self.subtitle.window().frameGeometry()
-        origin = self.subtitle.preview.geometry() if self.subtitle.preview.isVisible() else anchor
         try:
             detail = self.settings.prompt('detail.txt')
         except ValueError as exc:
+            self.subtitle.detail.hide()
+            self._active = None
+            self.subtitle.panel_button.setChecked(False)
             self.show_preview(number, str(exc))
             return
+        preview_rect = self.subtitle.preview.geometry() if self.subtitle.preview.isVisible() else None
         self.subtitle.preview.hide()
         self.description_changed.emit(f"{item['unit']} · 详解与追问请查看浮动面板。")
         self.chat_token = self.core.explanation_token(number, detail, self.settings.model())
         chat = self.chats.setdefault(self.chat_token, Conversation())
-        panel = self.subtitle.panel
         self.subtitle.panel_button.setChecked(True)
-        panel.present(item, anchor, origin, self.offline, chat.draft)
         if self._waiting_ai:
-            panel.expand_ai()
+            origin = self.subtitle.detail.geometry() if self.subtitle.detail.isVisible() else anchor
+            self.subtitle.detail.hide()
+            self._active = self.subtitle.panel
+            self._active.present(item, anchor, origin, self.offline, chat.draft)
+        else:
+            self._active = self.subtitle.detail
+            self._active.present(item, anchor, preview_rect)
         self._waiting_ai = False
         if self.offline:
             chat.answer = self.local_answer(number)
         if chat.answer or chat.pending or chat.error:
-            panel.render(chat)
+            self._active.render(chat)
         else:
             self.ask('')
 
     def ask(self, question):
-        if self.offline or self.subtitle.panel.isHidden() or self.chat_token not in self.chats:
+        if self.offline or self._active is None or self._active.isHidden() or self.chat_token not in self.chats:
+            return
+        if question and self._active is not self.subtitle.panel:
             return
         chat = self.chats[self.chat_token]
         if chat.pending or bool(chat.answer) != bool(question):
@@ -203,6 +215,7 @@ class LearningController(QObject):
             chat.draft = ''
         try:
             if not chat.answer and detail_prompt != self.settings.prompt('detail.txt'):
+                self._waiting_ai = self._active is self.subtitle.panel
                 self.expand(number)
                 return
             prompt = self.settings.prompt('followup.txt') if question else detail_prompt
@@ -214,7 +227,7 @@ class LearningController(QObject):
         else:
             chat.pending = True
             self.request_sent.emit('追问' if question else '详解', payload)
-        self.subtitle.panel.render(chat)
+        self._active.render(chat)
 
     def poll(self):
         for event in self.core.poll():
@@ -229,9 +242,10 @@ class LearningController(QObject):
                     if (
                         token == self.chat_token
                         and self.subtitle.current is not None
-                        and self.subtitle.panel.isVisible()
+                        and self._active is not None
+                        and self._active.isVisible()
                     ):
-                        self.subtitle.panel.render(chat)
+                        self._active.render(chat)
                 continue
             if event['kind'] != 'annotation':
                 continue

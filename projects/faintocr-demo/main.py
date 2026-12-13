@@ -49,7 +49,7 @@ from PySide6.QtWidgets import (
 )
 
 DEMO_TITLE = f'FaintOCR Demo {application_version()}'.strip()
-LEARNING_HINT = '悬停速览，单击详解，双击标注或点击详解底部输入框展开 AI 追问。点击列表定位 JSON。'
+LEARNING_HINT = '悬停速览，单击原位展开详解，再次单击或双击标注打开 AI 追问。点击列表定位 JSON。'
 
 
 class SubtitleWindow(LearningWidget):
@@ -272,6 +272,7 @@ class AnnotationWindow(QWidget):
     def show_subtitle(self):
         self.subtitle.show()
         self.subtitle.raise_()
+        self.subtitle.detail.keep_above()
         self.subtitle.panel.keep_above()
 
     def render(self, *_):

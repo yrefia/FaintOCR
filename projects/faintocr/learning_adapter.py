@@ -111,7 +111,8 @@ class LearningAdapter(QObject):
         self.widget.dismissed.connect(self.resume, Qt.QueuedConnection)
         self.layout()
         self.exclude(self.widget.preview, 'LearningPreview')
-        self.exclude(self.widget.panel, 'LearningDetail')
+        self.exclude(self.widget.detail, 'LearningDetail')
+        self.exclude(self.widget.panel, 'LearningChat')
 
     def api_key(self):
         key = self.settings.learning_key.text().strip()
@@ -174,7 +175,8 @@ class LearningAdapter(QObject):
     @property
     def reading(self):
         return self.manual_hold or (
-            self.widget is not None and (self.widget.current is not None or self.widget.panel.isVisible())
+            self.widget is not None
+            and (self.widget.current is not None or self.widget.detail.isVisible() or self.widget.panel.isVisible())
         )
 
     def accept(self, result):
