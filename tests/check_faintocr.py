@@ -49,14 +49,31 @@ def check_learning(ui, app, image, recognized, finished):
     ui.settings.learning_mode.setCurrentIndex(1)
     adapter = ui.learning
     adapter.controller.core.transport = transport
+    widget = adapter.widget
+
+    def check_subtitle_surface():
+        # QWidget.grab() can look correct while Windows separately composites
+        # a native child over the same pixels in the translucent parent.
+        for child in (widget, widget.view, widget.panel_button, adapter.study_button):
+            assert child.windowHandle() is None, f'Unexpected native subtitle child: {type(child).__name__}'
+        if app.platformName() == 'windows':
+            import ctypes
+            from ctypes import wintypes
+
+            for window in (ui.subtitle, widget.preview, widget.panel):
+                hwnd = wintypes.HWND(int(window.windowHandle().winId()))
+                affinity = wintypes.DWORD()
+                assert ctypes.windll.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity))
+                assert affinity.value == 0x11, f'Capture exclusion missing: {type(window).__name__}'
+
     finished.clear()
     assert ui.controller.request_ocr_image(image)
     wait_for(lambda: bool(finished))
     assert finished[0][0] and adapter.current.matched and adapter.current.english == english
+    check_subtitle_surface()
     assert not calls
     adapter.study_button.click()
     wait_for(lambda: adapter.state != 'pending')
-    widget = adapter.widget
     assert adapter.state == 'ready' and len(widget.items) == 1, adapter.status()
     assert widget.view.source == ui.subtitle.subtitle_text
     assert calls == [{'english': english}]
@@ -66,6 +83,7 @@ def check_learning(ui, app, image, recognized, finished):
     assert widget.panel.log.toPlainText() == '珍惜这一刻。'
     assert len(calls) == 2 and calls[-1]['english'] == english
     assert not widget.panel.grab().isNull()
+    check_subtitle_surface()
     ui.settings.learning_mode.setCurrentIndex(0)
     assert widget.panel.isHidden() and ui.subtitle.subtitle_text.endswith(english)
     print('PASS: threaded OCR -> dictionary -> English annotation -> detail (mock DeepSeek)')

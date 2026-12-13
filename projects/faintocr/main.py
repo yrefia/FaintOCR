@@ -3790,12 +3790,21 @@ FONT_FILES = [
 ]
 
 
+def capture_window_id(widget):
+    # QWidget.winId() on a hidden tool window also makes its siblings native.
+    # Windows then composites the subtitle child a second time at its own offset.
+    # Create only the top-level window and read its existing QWindow handle.
+    if widget.windowHandle() is None:
+        widget.create()
+    return int(widget.windowHandle().winId())
+
+
 def apply_capture_exclusion(widget, label):
     """Keep floating UI out of Windows screen captures used by OCR."""
     if sys.platform != "win32" or QApplication.platformName() != "windows":
         return None
     try:
-        hwnd = int(widget.winId())
+        hwnd = capture_window_id(widget)
         user32 = ctypes.windll.user32
         display_affinity_exclude = 0x00000011
         get_window_exstyle = -20

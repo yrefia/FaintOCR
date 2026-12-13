@@ -153,6 +153,8 @@ Demo 支持编辑、保存、重新加载和未保存修改提醒。Demo 请求�
 
 最后一项用生成的图片实际调用 RapidOCR，检查后台识别、字幕输出、测试词库匹配、英文标注、双击详解和退出保存。DeepSeek 使用本地模拟响应。模型缺失时可能联网下载。要单独运行两端学习功能的一致性和连续字幕测试，可使用 `-m unittest discover -s tests -p test_faintocr_learning.py`。
 
+排查 Windows 透明字幕重影时，运行 `.venv\Scripts\python.exe -B tests/check_faintocr.py --native`。它会在显示学习字幕和打开详解后检查正文、按钮是否仍与字幕窗共用绘制表面，并读取字幕窗、速览和详解的截图排除状态。Qt 的 `QWidget.grab()` 只反映控件内部绘制，无法单独验证桌面合成效果。
+
 ## 文件来源
 
 本节集中记录原文件名及来源；源码文件名只表达用途。

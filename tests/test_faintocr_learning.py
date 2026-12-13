@@ -134,6 +134,25 @@ class LearningIntegrationTests(unittest.TestCase):
         self.key.assert_not_called()
         self.assertFalse(self.host.grab().isNull())
 
+    def test_capture_handles_keep_learning_text_on_the_subtitle_surface(self):
+        # Use real Qt handles even on offscreen CI, without calling Win32.
+        self.exclude.side_effect = lambda card, _label: ocr.capture_window_id(card)
+        self.host.set_controls_visible_immediate(False)
+        self.mode(1)
+        self.publish()
+        widget = self.adapter.widget
+        self.assertTrue(widget.isVisible())
+        handles = {ocr.capture_window_id(self.host)}
+        for card in (widget.preview, widget.panel):
+            self.assertTrue(card.isHidden())
+            self.assertIsNotNone(card.windowHandle())
+            handles.add(int(card.windowHandle().winId()))
+        self.assertNotIn(0, handles)
+        self.assertEqual(len(handles), 3)
+        for child in (widget, widget.view, self.adapter.study_button, widget.panel_button):
+            self.assertIsNone(child.windowHandle(), type(child).__name__)
+            self.assertFalse(child.testAttribute(Qt.WA_NativeWindow))
+
     def test_both_hosts_share_controller_and_english_ranges(self):
         self.publish()
         self.mode(1)
