@@ -41,7 +41,9 @@
 
 `core.config_candidates()` 给出密钥文件优先级：`IA_LEARNING_CONFIG_PATH` → 用户配置目录 `%APPDATA%\IA\ia-learning-core\` → 仓库根目录；设置了 `IA_LEARNING_CONFIG_PATH` 时只使用该文件，文件不存在直接报错，不回退到后面的位置。`DEEPSEEK_API_KEY` 环境变量优先于这些文件；`LearningCore.annotate(...)` 与 `explain(...)` 的关键字参数 `key` 优先级最高。资源和配置定位不依赖工作目录。
 
-Demo 5.5.0 的提示词编辑器属于其入口，5.4.3 仅为对照基线，都不依赖本包的界面代码。
+Demo 的提示词编辑器属于其入口，5.4.3 仅为对照基线，都不依赖本包的界面代码。
+
+`LearningCore.discuss(number, prompt, model, turns, key=...)` 用于详解与追问。宿主管理对话历史，将已有回答及新问题放入 `turns`，首次详解传空列表。返回值是提交的请求体。`poll()` 以 `discussion` 事件返回结果，令牌包含文档版本、标注编号和模型名。宿主应串行发送同一会话的请求。这些结果不写入 `explain()` 的速览缓存。
 
 标注输出恢复 `source` 字段，用于定位原句和校验标注文本。缺少该字段的历史输出仍兼容读取，从 `annotated` 推导原句。按输入顺序定位，
 不做模糊文本匹配；当前句失败后，后续句可通过剩余原文的唯一精确匹配恢复，明确提示遗漏。解释请求中的 `annotation.source` 由程序补齐。

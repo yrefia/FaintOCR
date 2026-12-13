@@ -834,6 +834,19 @@ class LearningCore:
         self._launch('explanation', token, key, payload)
         return {'state':'started', 'text':'正在解释…', 'payload':payload}
 
+    def discuss(self, number, prompt, model, turns, *, key=None):
+        """Submit a JSON explanation turn. The host owns the conversation history."""
+        self._ensure_open()
+        items = self.document['items']
+        if not 0 <= number < len(items) or items[number].get('metadata_pending'):
+            raise ValueError('请等待标注属性完整后再查看详解。')
+        payload = build_explanation_payload(self.document['source'], items[number], prompt, model)
+        payload['max_tokens'] = 2048
+        payload['messages'].extend(turns)
+        token = (self.revision, number, model.strip())
+        self._launch('discussion', token, self._resolve_key(key), payload)
+        return payload
+
     def poll(self):
         events = []
         with self._snapshot_lock:
@@ -856,7 +869,7 @@ class LearningCore:
                 self.annotation_pending = bool(event.get('partial'))
                 if event.get('document') is not None:
                     self.document = event['document']
-            else:
+            elif event['kind'] == 'explanation':
                 self.explanation_pending.discard(token)
                 if event['success']:
                     self.explanation_cache[token] = event['data']

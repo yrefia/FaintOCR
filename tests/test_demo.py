@@ -282,20 +282,150 @@ class DemoTests(unittest.TestCase):
         w, subtitle = self.window, self.window.subtitle
         w.demo()
         self.app.processEvents()
-        self.assertTrue(subtitle.info.isHidden())
+        self.assertTrue(subtitle.preview.isHidden())
         self.assertEqual(subtitle.view.height(), subtitle.height())
         self.assertGreaterEqual(subtitle.height(), subtitle.view.preferred_height())
         w.select_item(0)
         self.app.processEvents()
-        self.assertFalse(subtitle.info.isHidden())
-        self.assertEqual(subtitle.view.height() + subtitle.info_height, subtitle.height())
-        self.assertTrue(subtitle.info.toPlainText().strip())
+        self.assertFalse(subtitle.preview.isHidden())
+        self.assertEqual(subtitle.view.height(), subtitle.height())
+        self.assertTrue(subtitle.preview.body.text().strip())
         # Characters outside the BMP take two UTF-16 units in Qt; selections must still match Python indices.
         text = '前😀后 {"a": "😀x"}'
         w.raw.setPlainText(text)
         start = text.index('x')
         self.module['select_range'](w.raw, start, start + 1)
         self.assertEqual(w.raw.textCursor().selectedText(), 'x')
+
+    def test_layer_colors_click_through_and_double_click(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from ia_learning_core.view import PALETTE
+        w, s = self.window, self.window.subtitle
+        w.demo()
+        self.app.processEvents()
+        size = s.size()
+        with patch.object(w.core, 'transport') as transport:
+            for n in (0, 1, 2):
+                w.select_item(n)
+                self.assertTrue(s.preview.isVisible())
+                self.assertTrue(s.preview.windowFlags() & Qt.WindowTransparentForInput)
+                self.assertTrue(s.preview.testAttribute(Qt.WA_TransparentForMouseEvents))
+                self.assertTrue(s.preview.windowFlags() & Qt.WindowDoesNotAcceptFocus)
+                rgb = PALETTE[w.items[n]['category']][:3]
+                self.assertEqual(s.preview.accent.getRgb()[:3], rgb)
+                w.select_item(n)
+                self.assertTrue(s.preview.isHidden())
+                self.assertTrue(s.panel.isVisible())
+                self.assertFalse(s.panel.windowFlags() & Qt.WindowTransparentForInput)
+                self.assertEqual(s.panel.accent.getRgb()[:3], rgb)
+                self.assertIn('例句', s.panel.log.toPlainText())
+                self.assertEqual(s.size(), size)
+                self.assertTrue(s.panel.input.isHidden())
+                self.assertFalse(s.panel.grab().isNull())
+            s.dismiss()
+            point = s.view.displayed_rect(s.view.rects[2][0]).center().toPoint()
+            QTest.mouseClick(s.view, Qt.LeftButton, pos=point)
+            self.assertEqual(s.current, 2)
+            self.assertTrue(s.preview.isVisible())
+            QTest.mouseDClick(s.view, Qt.LeftButton, pos=point)
+            self.assertTrue(s.panel.isVisible())
+            QTest.mouseClick(s.view, Qt.LeftButton, pos=s.view.rect().topLeft())
+            self.assertTrue(s.panel.isHidden())
+            QTest.mouseDClick(s.view, Qt.LeftButton, pos=point)
+            self.assertTrue(s.panel.isVisible())
+            s.close()
+            self.assertTrue(s.panel.isHidden())
+            transport.assert_not_called()
+
+    def test_card_edge_placement_and_offline_reapply(self):
+        from PySide6.QtCore import QRect
+        w, s = self.window, self.window.subtitle
+        w.demo()
+        w.apply_json()
+        self.assertTrue(w.offline)
+        with patch('explanations.available', return_value=QRect(0, 0, 1920, 1080)) as screen:
+            s.move(160, 0)
+            w.select_item(2)
+            self.assertTrue(screen.return_value.contains(s.preview.geometry()))
+            self.assertGreater(s.preview.y(), s.anchor().bottom())
+            w.select_item(2)
+            s.panel.slide.setCurrentTime(s.panel.slide.duration())
+            self.assertGreater(s.panel.x(), s.frameGeometry().right())
+            for area, x, y in [(QRect(0, 0, 1920, 1080), 900, 850),
+                               (QRect(-1366, 0, 1366, 768), -1300, 560)]:
+                screen.return_value = area
+                s.move(x, y)
+                self.app.processEvents()
+                self.assertTrue(area.contains(s.panel.geometry()))
+                self.assertFalse(s.panel.geometry().intersects(s.frameGeometry()))
+            s.panel.close()
+            self.assertIsNone(s.current)
+
+    def test_discussion_history_retry_and_cache(self):
+        w, s = self.window, self.window.subtitle
+        calls = []
+        def transport(key, payload):
+            calls.append((key, payload))
+            if len(calls) == 2:
+                raise ValueError('失败 ' + key)
+            answer = '**重点** 学习' if len(calls) == 1 else '回答 ' + str(len(calls))
+            return json.dumps({'choices': [{'message': {'content': json.dumps({'explanation': answer})}}]})
+        w.core.transport = transport
+        w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
+        w.select_item(2)
+        w.select_item(2)
+        self.assertFalse(w.quick_timer.isActive())
+        self.wait_until(lambda: s.panel.input.isEnabled())
+        self.assertIn('重点', s.panel.log.toPlainText())
+        self.assertNotIn('**', s.panel.log.toPlainText())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(json.loads(calls[0][1]['messages'][1]['content'])['annotation'], w.items[2]['annotation'])
+        w.key.setText('next-key')
+        s.panel.input.setText('再举个例子')
+        s.panel.send.click()
+        self.wait_until(lambda: '失败' in s.panel.status.text())
+        self.assertNotIn('next-key', s.panel.status.text())
+        self.assertEqual(s.panel.input.text(), '再举个例子')
+        s.panel.send.click()
+        self.wait_until(lambda: '回答 3' in s.panel.log.toPlainText())
+        s.panel.input.setText('翻译一下')
+        s.panel.input.returnPressed.emit()
+        self.wait_until(lambda: '回答 4' in s.panel.log.toPlainText())
+        key, payload = calls[-1]
+        self.assertEqual(key, 'next-key')
+        self.assertNotIn(key, str(w.request_history))
+        self.assertEqual(payload['messages'][-3]['content'], '再举个例子')
+        self.assertEqual(json.loads(payload['messages'][-2]['content'])['explanation'], '回答 3')
+        self.assertEqual(payload['messages'][-1]['content'], '翻译一下')
+        s.dismiss()
+        w.select_item(2, double=True)
+        self.assertIn('回答 4', s.panel.log.toPlainText())
+        self.assertEqual(len(calls), 4)
+        w.demo()
+        self.assertFalse(w.chats)
+        self.assertTrue(s.panel.isHidden())
+
+    def test_late_replies_cannot_replace_another_panel(self):
+        w, s = self.window, self.window.subtitle
+        w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
+        with patch.object(w.core, '_launch') as launch:
+            w.select_item(2)
+            w.request_preview()
+            quick = launch.call_args.args[1]
+            w.select_item(2)
+            old = launch.call_args.args[1]
+            w.select_item(3, double=True)
+            current = launch.call_args.args[1]
+            for kind, token, text in [('discussion', current, '当前详解'), ('discussion', old, '旧详解'),
+                                      ('explanation', quick, '迟到速览')]:
+                w.core._events.put(dict(kind=kind, token=token, success=True, data=text))
+            w.poll()
+            self.assertEqual(s.panel.log.toPlainText(), '当前详解')
+            self.assertTrue(s.preview.isHidden())
+            w.select_item(2, double=True)
+            self.assertEqual(s.panel.log.toPlainText(), '旧详解')
+            self.assertEqual(launch.call_count, 3)
 
     def test_streaming_preview_stays_busy_until_terminal_event(self):
         w = self.window
@@ -350,8 +480,10 @@ class DemoTests(unittest.TestCase):
         w.select_item(0)
         self.wait_until(lambda: 'Mock explanation' in w.details.text())
         count = len(calls)
+        w.subtitle.dismiss()
         w.select_item(0)
         self.app.processEvents()
+        self.assertIn('Mock explanation', w.subtitle.preview.body.text())
         self.assertEqual(len(calls), count)
         def failure(key, payload):
             raise ValueError('failure test-key')

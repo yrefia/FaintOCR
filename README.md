@@ -41,7 +41,7 @@ requirements-dev.txt                 # 开发工具（ruff）
 deepseek_api_key.json                # 本地配置，Git 忽略
 ```
 
-FaintOCR 与 Demo 是两个独立应用。公共包包含学习核心、标注视图和固定提示词资源；提示词编辑器内联在 Demo 5.5.0 内。5.4.3 仅作为外部原始对照基线，不是公共包调用方，也不保存在当前仓库。`ia_` 是 IA 命名空间前缀，不代表版本。`ia_learning_core` 已是可安装包（`pyproject.toml`，extras：`demo` / `faintocr` / `dev`）；`requirements.txt` 是完整环境快照，`requirements-demo.txt` 与 `requirements-faintocr.txt` 只列各应用的直接依赖。`tests/check_rapidocr.py` 是环境自检入口，`tests/test_prompt_files.py` 与 `tests/test_packaging.py` 是回归单测。
+FaintOCR 与 Demo 是两个独立应用。公共包包含学习核心、标注视图和固定提示词资源；提示词编辑器内联在 Demo 入口内。5.4.3 仅作为外部原始对照基线，不是公共包调用方，也不保存在当前仓库。`ia_` 是 IA 命名空间前缀，不代表版本。`ia_learning_core` 已是可安装包（`pyproject.toml`，extras：`demo` / `faintocr` / `dev`）；`requirements.txt` 是完整环境快照，`requirements-demo.txt` 与 `requirements-faintocr.txt` 只列各应用的直接依赖。`tests/check_rapidocr.py` 是环境自检入口，`tests/test_prompt_files.py` 与 `tests/test_packaging.py` 是回归单测。
 
 ## 运行
 
@@ -147,7 +147,7 @@ $env:UV_PYTHON_INSTALL_DIR = "$PWD\.python"
 
 ## 提示词
 
-Demo 5.5.0 通过 `ia_learning_core.prompt_path()` 取 `annotation.txt` 与 `explanation.txt`，不扫描目录、不解析文件名版本、不自动选择兼容版本。加载失败会在编辑器中显示具体错误，不会回退到其他文件。
+Demo 通过 `ia_learning_core.prompt_path()` 取 `annotation.txt` 与 `explanation.txt`，不扫描目录、不解析文件名版本、不自动选择兼容版本。加载失败会在编辑器中显示具体错误，不会回退到其他文件。
 
 提示词位置按运行方式解析（`ia_learning_core.prompt_dir()`）：
 
@@ -367,6 +367,10 @@ $env:FAINTOCR_REFERENCE_PATH = "D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py"
 # - 高亮按字段路径与转义位置映射；编辑返回文本后须重新应用，避免跳到过期位置。
 """FaintOCR Demo 5.4.3. Run with the project .venv Python (PySide6)."""
 ```
+
+### FaintOCR Demo 6.1.0
+
+字幕解释改为两层独立浮窗。单击显示分类配色的半透明速览，再次点击或双击进入可连续追问的详解面板。详见 [Demo 操作说明](projects/faintocr-demo/README.md)。
 
 ### FaintOCR Demo 5.5.0
 

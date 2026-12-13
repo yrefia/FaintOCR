@@ -33,3 +33,12 @@ DEMO_EXPLANATIONS = (
     'intellectual 在此作形容词，与 humility 搭配，指对知识、推理和自身认识局限的态度。',
     'humility 意为“谦逊”。intellectual humility 指承认自身认识可能有局限、愿意修正观点的态度。',
 )
+
+DEMO_EXAMPLES = (
+    'Only by listening can we understand.\n\n只有倾听，我们才能理解。注意 can 放在主语 we 前面。',
+    'The findings call his theory into question.\n\n这些发现让人质疑他的理论。被质疑的对象是 his theory。',
+    'She cherished the letters.\n\n她珍藏着那些信。这里 cherished 是谓语，原句中则作定语。',
+    'We tested our assumptions.\n\n我们检验了自己的假设。常用搭配是 test an assumption。',
+    'The job demands intellectual curiosity.\n\n这份工作要求有求知欲。intellectual 修饰抽象名词 curiosity。',
+    'It takes humility to admit a mistake.\n\n承认错误需要谦逊。这里强调愿意正视自己的不足。',
+)

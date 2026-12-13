@@ -24,9 +24,10 @@ from ia_learning_core.core import (
 # runpy 与测试不会把入口所在目录加入 sys.path，示例数据模块需要显式加入。
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from demo_data import SAMPLE, DEMO, DEMO_EXPLANATIONS
-from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QLinearGradient, QTextCursor
+from demo_data import SAMPLE, DEMO, DEMO_EXPLANATIONS, DEMO_EXAMPLES
+from explanations import Conversation, Preview, DiscussionPanel, SHELL, DETAIL_PROMPT
+from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, Signal, QEvent
+from PySide6.QtGui import QColor, QShortcut, QPainter, QPen, QLinearGradient, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QWidget,
@@ -43,12 +44,11 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QCheckBox,
     QComboBox,
-    QTextBrowser,
     QMessageBox,
     QToolButton,
 )
 
-DEMO_TITLE = 'FaintOCR Demo 5.5.0'
+DEMO_TITLE = 'FaintOCR Demo 6.1.0'
 
 
 class ApiKeyEdit(QLineEdit):
@@ -89,10 +89,41 @@ class ApiKeyEdit(QLineEdit):
         self.visibility_button.setGeometry(self.width() - 50, 3, 46, self.height() - 6)
 
 
+class SubtitleView(AnnotatedTextView):
+    """Remember the clicked fragment of wrapped or discontinuous annotations."""
+
+    scrolled = Signal()
+    double_clicked = Signal(int)
+    fragment = 0
+
+    def mousePressEvent(self, event):
+        number = self.target_at(event.position())
+        if number is not None:
+            self.fragment = next(
+                i for i, r in enumerate(self.rects[number]) if self.displayed_rect(r).contains(event.position())
+            )
+            if event.button() == Qt.LeftButton:
+                if event.type() == QEvent.MouseButtonDblClick:
+                    self.double_clicked.emit(number)
+                else:
+                    self.annotation_clicked.emit(number)
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        # Qt delivers the second press as a double-click event.
+        self.mousePressEvent(event)
+
+    def wheelEvent(self, event):
+        super().wheelEvent(event)
+        self.scrolled.emit()
+
+
 class SubtitleWindow(QWidget):
     """Demo-owned floating shell. Shared view owns only annotated text rendering."""
 
-    selected = Signal(int)
+    selected = Signal(int, bool)
+    dismissed = Signal()
     visibility_changed = Signal(bool)
 
     def __init__(self):
@@ -101,19 +132,18 @@ class SubtitleWindow(QWidget):
         self.setWindowTitle(f'{DEMO_TITLE} · 字幕')
         self.resize(980, 180)
         self.drag_origin = None
-        self.info_height, self.info_visible = 220, False
-        self.view = AnnotatedTextView(self)
-        self.view.annotation_clicked.connect(self.selected.emit)
+        self.current = None
+        self.preview = Preview(self)
+        self.panel = DiscussionPanel(self)
+        self.panel.dismissed.connect(self.dismiss)
+        QShortcut(Qt.Key_Escape, self, activated=self.dismiss)
+        self.view = SubtitleView(self)
+        self.view.scrolled.connect(self.reposition)
+        self.view.annotation_clicked.connect(lambda number: self.selected.emit(number, False))
+        self.view.double_clicked.connect(lambda number: self.selected.emit(number, True))
         self.view.blank_pressed.connect(self.start_drag)
         self.view.blank_moved.connect(self.drag_to)
         self.view.blank_released.connect(self.finish_drag)
-        self.info = QTextBrowser(self)
-        self.info.setOpenLinks(False)
-        self.info.setFont(QFont('Microsoft YaHei UI', 11))
-        self.info.setStyleSheet(
-            'QTextBrowser { background: transparent; color: #F5F6FA; border: 0; border-top: 1px solid rgba(230,220,255,60); padding-top: 10px; }'
-        )
-        self.info.hide()
         self.position_children()
 
     @property
@@ -129,14 +159,12 @@ class SubtitleWindow(QWidget):
         self.visibility_changed.emit(True)
 
     def hideEvent(self, event):
+        self.dismiss()
         super().hideEvent(event)
         self.visibility_changed.emit(False)
 
     def set_content(self, source, items, enabled=None):
-        self.info_visible = False
-        self.info.clear()
-        self.info.hide()
-        self.position_children()
+        self.dismiss()
         self.view.set_content(source, items, enabled)
         screen = self.screen().availableGeometry()
         self.resize(
@@ -146,23 +174,40 @@ class SubtitleWindow(QWidget):
         self.position_children()
         self.update()
 
-    def show_explanation(self, number, text):
-        item = self.items[number]
-        if not self.info_visible:
-            self.info_visible = True
-            cap = self.screen().availableGeometry().height() - 40
-            self.resize(
-                self.width(),
-                max(self.height(), min(max(180, int(self.view.content_height + 66)) + self.info_height, cap)),
-            )
-        self.position_children()
-        self.info.setPlainText(
-            f"{CATEGORIES[item['category']][0]} · {item['subtype'] + ' · ' if item['subtype'] else ''}{item['unit']}\n{text}"
-        )
-        self.info.verticalScrollBar().setValue(0)
-        self.info.show()
-        self.view.relayout()
-        self.view.update()
+    def dismiss(self):
+        self.current = None
+        self.preview.hide()
+        self.panel.slide.stop()
+        self.panel.hide()
+        self.dismissed.emit()
+
+    def anchor(self):
+        if self.current is None:
+            return None
+        rects = self.view.rects[self.current]
+        if not rects:
+            return None
+        rect = self.view.displayed_rect(rects[min(self.view.fragment, len(rects) - 1)])
+        visible = rect.intersected(self.view.text_area()).toAlignedRect()
+        if visible.isEmpty():
+            return None
+        visible.moveTopLeft(self.view.mapToGlobal(visible.topLeft()))
+        return visible
+
+    def reposition(self):
+        if self.current is None:
+            return
+        anchor = self.anchor()
+        if anchor is None:
+            self.dismiss()
+        elif self.panel.isVisible():
+            self.panel.place(anchor)
+        elif self.preview.isVisible():
+            self.preview.place(anchor)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self.reposition()
 
     def closeEvent(self, event):
         self.view.focus(None)
@@ -177,8 +222,8 @@ class SubtitleWindow(QWidget):
         p.setBrush(rgba('#060815', 28))
         p.drawRoundedRect(body.adjusted(-1, 2, 1, 4), 23, 23)
         gradient = QLinearGradient(body.topLeft(), body.bottomRight())
-        gradient.setColorAt(0, rgba('#20222d', 248))
-        gradient.setColorAt(1, rgba('#141621', 248))
+        gradient.setColorAt(0, rgba(SHELL[0], 248))
+        gradient.setColorAt(1, rgba(SHELL[1], 248))
         p.setBrush(gradient)
         p.setPen(QPen(rgba('#ffffff', 28), 1))
         p.drawRoundedRect(body, 22, 22)
@@ -187,14 +232,15 @@ class SubtitleWindow(QWidget):
     def position_children(self):
         if not hasattr(self, 'view'):
             return
-        self.view.setGeometry(0, 0, self.width(), self.height() - (self.info_height if self.info_visible else 0))
-        self.info.setGeometry(31, self.height() - self.info_height - 28, self.width() - 62, self.info_height)
+        self.view.setGeometry(self.rect())
+        self.reposition()
 
     def resizeEvent(self, event):
         self.position_children()
         super().resizeEvent(event)
 
     def start_drag(self, global_position):
+        self.dismiss()
         self.drag_origin = global_position - QPointF(self.pos())
 
     def drag_to(self, global_position):
@@ -302,6 +348,16 @@ class AnnotationWindow(QWidget):
         self.request_history = []
         self.subtitle = SubtitleWindow()
         self.subtitle.selected.connect(self.select_item)
+        self.subtitle.dismissed.connect(self.core.clear_selection)
+        self.quick_timer = QTimer(self)
+        self.quick_timer.setSingleShot(True)
+        self.quick_timer.setTimerType(Qt.PreciseTimer)
+        self.quick_timer.timeout.connect(self.request_preview)
+        self.subtitle.dismissed.connect(self.quick_timer.stop)
+        self.subtitle.panel.asked.connect(self.ask)
+        self.chats = {}
+        self.chat_token = None
+        self.document_revision = self.core.revision
         root = QVBoxLayout(self)
         top = QHBoxLayout()
         self.key = ApiKeyEdit()
@@ -337,21 +393,21 @@ class AnnotationWindow(QWidget):
         self.explanation_prompt = self.explanation_library.editor
         prompt_tabs = QTabWidget()
         prompt_tabs.addTab(self.annotation_library, '第一层 · 仅标注')
-        prompt_tabs.addTab(self.explanation_library, '第二层 · 按需解释')
+        prompt_tabs.addTab(self.explanation_library, '第二层 · 速览')
         requests = QTabWidget()
         self.annotation_preview = QPlainTextEdit()
         self.annotation_preview.setReadOnly(True)
         requests.addTab(self.annotation_preview, '第一层待发')
         explanation_page = QWidget()
         explanation_box = QVBoxLayout(explanation_page)
-        explanation_box.addWidget(QLabel('选择条目仅预览；点击字幕才请求解释，列表点击只定位 JSON。'))
+        explanation_box.addWidget(QLabel('选择条目仅预览速览请求。详解和追问使用独立提示词，见发送快照。'))
         self.preview_item = QComboBox()
         self.preview_item.addItem('未选择标注', None)
         explanation_box.addWidget(self.preview_item)
         self.explanation_preview = QPlainTextEdit()
         self.explanation_preview.setReadOnly(True)
         explanation_box.addWidget(self.explanation_preview)
-        requests.addTab(explanation_page, '第二层待发')
+        requests.addTab(explanation_page, '速览待发')
         history_page = QWidget()
         history_box = QVBoxLayout(history_page)
         history_box.addWidget(QLabel('实际提交给请求线程的快照，不代表请求成功；缓存/离线演示不会新增。'))
@@ -385,7 +441,7 @@ class AnnotationWindow(QWidget):
         self.tree.setColumnWidth(1, 180)
         self.tree.itemClicked.connect(lambda entry, _: self.highlight_item_json(entry.data(0, Qt.UserRole)))
         side.addWidget(self.tree)
-        self.details = QLabel('点击字幕标注查看解释；点击列表条目定位返回 JSON。')
+        self.details = QLabel('单击标注速览，再点同一项或双击进入详解与追问。点击列表定位 JSON。')
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
         side.addWidget(self.details)
@@ -475,7 +531,7 @@ class AnnotationWindow(QWidget):
                 entry = QTreeWidgetItem([CATEGORIES[item['category']][0], item['subtype'], item['unit']])
                 entry.setData(0, Qt.UserRole, number)
                 self.tree.addTopLevelItem(entry)
-        self.details.setText('点击字幕标注查看解释；点击列表条目定位返回 JSON。')
+        self.details.setText('单击标注速览，再点同一项或双击进入详解与追问。点击列表定位 JSON。')
         self.preview_item.blockSignals(True)
         self.preview_item.clear()
         self.preview_item.addItem('未选择标注', None)
@@ -485,24 +541,54 @@ class AnnotationWindow(QWidget):
         self.refresh_request_previews()
 
     def display_explanation(self, number, text, reveal=True):
-        self.subtitle.show_explanation(number, text)
-        if reveal:
+        if self.subtitle.current != number or self.subtitle.panel.isVisible():
+            return
+        if reveal and not self.subtitle.isVisible():
             self.show_subtitle()
+        anchor = self.subtitle.anchor()
+        if anchor is not None:
+            self.subtitle.preview.present(self.items[number], text, anchor)
         item = self.items[number]
         quotes = ' / '.join(self.source[a:b] for a, b in item['ranges'])
         self.details.setText(
             f"{item['subtype'] + ' · ' if item['subtype'] else ''}{item['unit']}\n原文：{quotes}\n{text}"
         )
 
-    def select_item(self, number):
+    def select_item(self, number, double=False):
+        if self.subtitle.current == number:
+            if self.subtitle.preview.isVisible():
+                self.expand(number)
+            return
+        self.subtitle.dismiss()
+        self.subtitle.current = number
         self.preview_item.setCurrentIndex(self.preview_item.findData(number))
         self.refresh_request_previews()
         for i in range(self.tree.topLevelItemCount()):
             entry = self.tree.topLevelItem(i)
             if entry.data(0, Qt.UserRole) == number:
                 self.tree.setCurrentItem(entry)
+                break
+        if double and not self.items[number].get('metadata_pending'):
+            self.expand(number)
+            return
         if self.offline:
             self.display_explanation(number, DEMO_EXPLANATIONS[number])
+            return
+        # Show the card immediately but don't bill a separate preview for a double click.
+        token = (self.core.revision, number, self.explanation_prompt.toPlainText(), self.model.currentText())
+        if (
+            self.items[number].get('metadata_pending')
+            or not self.key.text().strip()
+            or token in self.core.explanation_cache
+        ):
+            self.request_preview()
+        else:
+            self.display_explanation(number, '正在解释…')
+            self.quick_timer.start(QApplication.doubleClickInterval())
+
+    def request_preview(self):
+        number = self.subtitle.current
+        if number is None or self.subtitle.panel.isVisible():
             return
         try:
             result = self.core.explain(
@@ -513,7 +599,46 @@ class AnnotationWindow(QWidget):
             return
         self.display_explanation(number, result['text'])
         if result['payload'] is not None:
-            self.record_request('第二层 · 解释', result['payload'])
+            self.record_request('第二层 · 速览', result['payload'])
+
+    def expand(self, number):
+        item = self.items[number]
+        anchor = self.subtitle.anchor()
+        if anchor is None or item.get('metadata_pending'):
+            return
+        self.core.clear_selection()
+        self.quick_timer.stop()
+        origin = self.subtitle.preview.geometry() if self.subtitle.preview.isVisible() else anchor
+        self.subtitle.preview.hide()
+        self.details.setText(f"{item['unit']} · 详解与追问请查看浮动面板。")
+        self.chat_token = (self.core.revision, number, self.model.currentText().strip())
+        chat = self.chats.setdefault(self.chat_token, Conversation())
+        panel = self.subtitle.panel
+        panel.present(item, anchor, origin, self.offline)
+        if self.offline:
+            chat.answer = f'**本句用法**\n\n{DEMO_EXPLANATIONS[number]}\n\n**例句**\n\n{DEMO_EXAMPLES[number]}'
+        if chat.answer or chat.pending:
+            panel.render(chat, self.offline)
+        else:
+            self.ask('')
+
+    def ask(self, question):
+        if self.offline or self.subtitle.panel.isHidden() or self.chat_token not in self.chats:
+            return
+        chat = self.chats[self.chat_token]
+        if chat.pending or (chat.answer and not question):
+            return
+        _, number, model = self.chat_token
+        chat.question = question
+        chat.error = ''
+        try:
+            payload = self.core.discuss(number, DETAIL_PROMPT, model, chat.messages(), key=self.input_api_key())
+        except ValueError as exc:
+            chat.finish(str(exc), False)
+        else:
+            chat.pending = True
+            self.record_request('追问' if question else '语境详解', payload)
+        self.subtitle.panel.render(chat)
 
     def demo(self):
         if self.busy:
@@ -555,10 +680,15 @@ class AnnotationWindow(QWidget):
 
     def apply_result(self, raw, source, label):
         result = self.core.apply_json(source, raw)
-        self.offline = False
+        self.offline = self.offline and source == SAMPLE and result['items'] == self.items
         self.show_document(result, label)
 
     def show_document(self, result, label='解析完成'):
+        if self.document_revision != self.core.revision:
+            self.document_revision = self.core.revision
+            self.chats.clear()
+            self.chat_token = None
+            self.subtitle.dismiss()
         changed = self.source != result['source'] or self.items != result['items']
         self.source, self.items = result['source'], result['items']
         self.rendered_raw, self.rendered_locations = result['raw'], result['locations']
@@ -621,7 +751,10 @@ class AnnotationWindow(QWidget):
             return
         try:
             result = self.core.annotate(
-                self.english.toPlainText(), self.prompt.toPlainText(), self.model.currentText(), key=self.input_api_key()
+                self.english.toPlainText(),
+                self.prompt.toPlainText(),
+                self.model.currentText(),
+                key=self.input_api_key(),
             )
         except ValueError as exc:
             self.status.setText(str(exc))
@@ -642,6 +775,14 @@ class AnnotationWindow(QWidget):
 
     def poll(self):
         for event in self.core.poll():
+            if event['kind'] == 'discussion':
+                token = event['token']
+                chat = self.chats.get(token)
+                if chat is not None:
+                    chat.finish(event['data'], event['success'])
+                    if token == self.chat_token and self.subtitle.panel.isVisible():
+                        self.subtitle.panel.render(chat)
+                continue
             if event['kind'] == 'explanation':
                 if event['selected']:
                     self.display_explanation(event['token'][1], event['data'], reveal=False)
