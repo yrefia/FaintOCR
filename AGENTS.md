@@ -1,10 +1,3 @@
-# AI 助手须知
+# Git 提交要求
 
-## 提交署名（必须遵守）
-
-任何 AI 助手在本仓库执行 `git commit` 前，都必须先阅读并遵守 [`.claude/skills/commit-signing/SKILL.md`](.claude/skills/commit-signing/SKILL.md)。要点：
-
-- 正文单独一行声明：`Fix made by <工具名>.`（非修复类改动写 `Change made by <工具名>.`）。
-- 说明最后一段、前面空一行，写尾注：`Co-Authored-By: <模型名> <邮箱>`。
-- 不修改作者和提交者，只暂存本次改动的文件，未经要求不推送。
-- 提交后运行 `git log -1 --format=%B | git interpret-trailers --parse`，确认能输出尾注行。
+每次完成优化后都必须提交 Git。提交说明须使用简体中文，写明更改时间、主要更改内容和详细更改内容。末尾空一行，仅用一行署名，格式为 `署名：<模型名称> <推理等级>`，例如 `署名：GPT-6.3 Astra Medium`。
