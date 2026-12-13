@@ -111,25 +111,13 @@ $env:UV_PYTHON_INSTALL_DIR = "$PWD\.python"
 
 ## DeepSeek API Key
 
-正式版关闭学习时无需密钥。启用后可在「英语学习」中填写仅本次有效的密钥，留空时按下文顺序读取本地配置。也可以在仓库根目录新建 `deepseek_api_key.json`。
+FaintOCR 的「设置 → F 英语学习」和 Demo 顶栏共用本地密钥。启动时自动读取，默认以密码圆点显示并锁定。点击「显示」后可查看、粘贴或修改。按回车、移开焦点或点击「隐藏」会保存修改。「隐藏」同时恢复打码和只读。清空后保存会清除本地密钥，请求不会回退到其他来源。另一程序若已打开，重启后读取新值。关闭学习或使用离线演示无需密钥。
 
-```json
-{
-  "api_key": ""
-}
-```
+两个界面优先使用 `IA_LEARNING_CONFIG_PATH` 指定的文件。未指定时，依次查找用户配置目录 `%APPDATA%\IA\ia-learning-core\deepseek_api_key.json` 和仓库根目录 `deepseek_api_key.json`，修改写回原文件。两处都没有时首次保存会创建用户配置文件。没有本地文件时可用环境变量 `DEEPSEEK_API_KEY` 初始化输入框。
 
-将空字符串替换为自己的密钥。该文件已加入根目录 `.gitignore`，不会随正常 Git 提交入库；新克隆需自行创建。不要强制添加此文件。
+**打码只保护界面显示。** 本地 JSON 中的 `api_key` 为明文，请勿提交或分发。密钥不写入普通设置、请求体或界面历史。仓库根目录的密钥文件已加入 `.gitignore`。
 
-`ia_learning_core` 在实际发送标注或解释请求前解析密钥，不依赖当前工作目录。优先级从高到低：
-
-1. `annotate()` / `explain()` 的关键字参数 `key`（Demo 界面输入框，非空时优先）；
-2. 环境变量 `DEEPSEEK_API_KEY`；
-3. 环境变量 `IA_LEARNING_CONFIG_PATH` 指向的 JSON 文件（设置后文件不存在会直接报错，不回退到 4、5）；
-4. 用户配置目录 `%APPDATA%\IA\ia-learning-core\deepseek_api_key.json`；
-5. 仓库根目录 `deepseek_api_key.json`（源码检出时的历史位置，保留兼容）。
-
-查找顺序与实现见 `core.config_candidates()`。公共核心保留密钥回退能力；Demo 只在启动时读取本地密钥到输入框，此后请求仅使用输入框当前值，清空后不再回退。输入框使用原生密码模式，逐位显示圆点；点击右侧“显示／隐藏”按钮切换完整密钥的可见性，支持正常输入、选择和编辑。修改输入框立即生效，修改本地配置需重启 Demo。离线演示不需要密钥，界面输入不会写入配置文件、请求体或界面历史。
+直接调用共享核心时，显式传入的非空 `key` 优先，其次为 `DEEPSEEK_API_KEY`，最后查找本地文件。指定了 `IA_LEARNING_CONFIG_PATH` 时不会回退到其他文件。
 
 核心调用接口为 `annotate(source, prompt, model, key=None)` 和 `explain(number, prompt, model, key=None)`（`key` 为仅限关键字参数）；测试可通过 `LearningCore(config_path=...)` 指定临时配置，避免接触真实密钥。
 

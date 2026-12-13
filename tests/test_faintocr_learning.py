@@ -61,6 +61,8 @@ class LearningIntegrationTests(unittest.TestCase):
         self.http = self.patched(core.urllib.request, 'urlopen', side_effect=AssertionError('Unexpected network'))
         self.patched(ocr.requests, 'get', side_effect=AssertionError('Unexpected GitLab request'))
         self.ui = ocr.FaintOCRApplication()
+        self.key.assert_called_once()
+        self.key.reset_mock()
         self.host = self.ui.subtitle
         self.settings = self.ui.settings
         self.adapter = self.ui.learning
@@ -278,11 +280,20 @@ class LearningIntegrationTests(unittest.TestCase):
             self.assertEqual(self.adapter.widget.items, self.adapter.widget.view.items)
         self.assertEqual(len(self.calls), 1)
 
-    def test_settings_layers_model_reset_and_session_key(self):
-        self.settings.learning_key.setText('session-only')
+    def test_settings_layers_model_reset_and_local_key(self):
+        edit = self.settings.learning_key
+        self.assertEqual(edit.text(), 'local-test-key')
+        self.assertTrue(edit.isReadOnly())
+        edit.visibility_button.click()
+        edit.selectAll()
+        edit.insert('edited-key')
+        with patch.object(core, 'save_deepseek_api_key') as save:
+            edit.visibility_button.click()
+            save.assert_called_once_with('edited-key')
+        self.assertTrue(edit.isReadOnly())
         w = self.manual()
         self.key.assert_not_called()
-        self.assertEqual(self.calls[0][0], 'session-only')
+        self.assertEqual(self.calls[0][0], 'edited-key')
         self.settings.learning_layers['word'].click()
         self.assertFalse(w.view.rects[2])
         self.assertTrue(w.view.rects[0])
@@ -294,20 +305,20 @@ class LearningIntegrationTests(unittest.TestCase):
         self.ui.set_interface_language('zh_CN')
         self.settings.learning_model.setCurrentIndex(1)
         config = self.ui.create_user_config_snapshot()
-        self.assertNotIn('session-only', str(config))
+        self.assertNotIn('edited-key', str(config))
         self.assertEqual(ocr.UserConfigManager.validate(config)['learning'], self.settings.learning_config())
         self.ui.restore_default_settings()
         self.assertTrue(w.isHidden())
         self.assertFalse(self.adapter.study_button.isVisible())
         self.assertFalse(w.panel_button.isVisible())
-        self.assertEqual(self.settings.learning_key.text(), '')
+        self.assertEqual(self.settings.learning_key.text(), 'edited-key')
         self.assertEqual(self.settings.learning_config(), ocr.UserConfigManager.default_config()['learning'])
         self.assertEqual(self.adapter.mode, 0)
 
     def test_failure_missing_key_and_retry_leave_output_intact(self):
         self.mode(1)
         self.publish()
-        self.key.side_effect = ValueError('missing')
+        self.settings.learning_key.clear()
         self.adapter.study_button.click()
         self.assertEqual(self.adapter.state, 'error')
         self.assertIn('API Key', self.adapter.status())

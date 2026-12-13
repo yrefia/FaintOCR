@@ -665,6 +665,12 @@ class DemoTests(unittest.TestCase):
         from PySide6.QtTest import QTest
         edit = self.window.key
         edit.setText('abcdefgh1234567890wxyz')
+        self.assertTrue(edit.isReadOnly())
+        edit.selectAll()
+        QTest.keyClicks(edit, 'blocked')
+        self.assertEqual(edit.text(), 'abcdefgh1234567890wxyz')
+        edit.visibility_button.click()
+        self.assertFalse(edit.isReadOnly())
         edit.setFocus()
         edit.setCursorPosition(10)
         QTest.keyClicks(edit, 'AB')
@@ -678,6 +684,17 @@ class DemoTests(unittest.TestCase):
         edit.selectAll()
         QTest.keyClick(edit, Qt.Key_Delete)
         self.assertEqual(edit.text(), '')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'keys.json'
+            with patch.dict(os.environ, {core.CONFIG_PATH_ENV: str(path)}):
+                edit.visibility_button.click()
+                self.assertEqual(json.loads(path.read_text())['api_key'], '')
+                edit.visibility_button.click()
+                QTest.keyClicks(edit, 'replacement')
+                QTest.keyClick(edit, Qt.Key_Return)
+                self.assertEqual(type(edit)().text(), 'replacement')
+                edit.visibility_button.click()
+                self.assertTrue(edit.isReadOnly())
 
     def test_key_visibility_toggle_preserves_editing(self):
         from PySide6.QtCore import Qt

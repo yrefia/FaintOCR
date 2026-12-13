@@ -56,6 +56,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ia_learning_core import application_version
+from ia_learning_core.api_key_edit import ApiKeyEdit
 from ia_learning_core.settings import MODELS
 from learning_adapter import LearningAdapter, SubtitleResult
 
@@ -277,7 +278,7 @@ class I18n:
             "learn_manual_mode": "手动学习",
             "learn_auto_mode": "自动学习",
             "learn_model": "DeepSeek 模型",
-            "learn_key": "API Key（仅本次运行，留空使用本地配置）",
+            "learn_key": "API Key（点击显示后编辑，自动保存到本地）",
             "learn_word": "单词",
             "learn_phrase": "表达与词块",
             "learn_grammar": "句法结构",
@@ -570,7 +571,7 @@ class I18n:
             "learn_manual_mode": "Manual",
             "learn_auto_mode": "Automatic",
             "learn_model": "DeepSeek model",
-            "learn_key": "API key (session only, leave blank for local configuration)",
+            "learn_key": "API key (show to edit, saved locally)",
             "learn_word": "Words",
             "learn_phrase": "Expressions",
             "learn_grammar": "Grammar",
@@ -6816,9 +6817,7 @@ class SettingsWindow(SoftWidget):
         row.addWidget(self.field("learn_mode", self.learning_mode), 1)
         row.addWidget(self.field("learn_model", self.learning_model), 1)
         layout.addLayout(row)
-        self.learning_key = QtWidgets.QLineEdit()
-        self.learning_key.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.learning_key.setAccessibleName("DeepSeek API Key")
+        self.learning_key = ApiKeyEdit(I18n.current_lang == "en_US")
         layout.addWidget(self.field("learn_key", self.learning_key))
         layers = QtWidgets.QHBoxLayout()
         self.learning_layers = {}
@@ -6839,7 +6838,7 @@ class SettingsWindow(SoftWidget):
         learning = self.initial_value("learning")
         self.learning_mode.setCurrentIndex(learning["mode"])
         self.learning_model.setCurrentText(learning["model"])
-        self.learning_key.clear()
+        self.learning_key.visibility_button.setChecked(False)
         for name, check in self.learning_layers.items():
             check.setChecked(learning["layers"][name])
 
@@ -7050,6 +7049,7 @@ class SettingsWindow(SoftWidget):
         for slider in self.findChildren(QtWidgets.QSlider):
             if hasattr(slider, "_value_formatter"):
                 slider._value_label.setText(slider._value_formatter(slider.value()))
+        self.learning_key.set_language(I18n.current_lang == "en_US")
         for index, key in enumerate(self.LEARNING_MODES):
             self.learning_mode.setItemText(index, I18n.get(key))
         for name, check in self.learning_layers.items():

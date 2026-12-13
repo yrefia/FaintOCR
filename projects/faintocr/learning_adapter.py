@@ -6,7 +6,6 @@ import re
 from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtWidgets import QToolButton
 
-from ia_learning_core import core
 from ia_learning_core.controller import LearningController
 from ia_learning_core.settings import LearningSettings
 from ia_learning_core.subtitle import LearningWidget
@@ -116,12 +115,9 @@ class LearningAdapter(QObject):
 
     def api_key(self):
         key = self.settings.learning_key.text().strip()
-        if key:
-            return key
-        try:
-            return core.load_deepseek_api_key()
-        except ValueError as exc:
-            raise ValueError(self.translate('learn_missing_key')) from exc
+        if not key:
+            raise ValueError(self.translate('learn_missing_key'))
+        return key
 
     def layout(self):
         if self.widget is None:

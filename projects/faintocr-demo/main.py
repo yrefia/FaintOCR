@@ -10,6 +10,7 @@ import time
 if importlib.util.find_spec('ia_learning_core') is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'packages'))
 from ia_learning_core import application_version, core, prompt_path
+from ia_learning_core.api_key_edit import ApiKeyEdit
 from ia_learning_core.view import rgba
 from ia_learning_core.controller import LearningController
 from ia_learning_core.settings import LearningSettings, MODELS
@@ -37,7 +38,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QPlainTextEdit,
-    QLineEdit,
     QPushButton,
     QLabel,
     QSplitter,
@@ -46,48 +46,9 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QCheckBox,
     QComboBox,
-    QToolButton,
 )
 
 DEMO_TITLE = f'FaintOCR Demo {application_version()}'.strip()
-
-
-class ApiKeyEdit(QLineEdit):
-    """Native password editing with an explicit reveal toggle."""
-
-    def __init__(self):
-        super().__init__()
-        self.setEchoMode(QLineEdit.Password)
-        self.setPlaceholderText('请输入 API Key')
-        self.setAccessibleName('DeepSeek API Key')
-        self.setMinimumSize(240, 34)
-        self.setTextMargins(8, 0, 54, 0)
-        self.visibility_button = QToolButton(self)
-        self.visibility_button.setText('显示')
-        self.visibility_button.setAccessibleName('显示 API Key')
-        self.visibility_button.setToolTip('显示 API Key')
-        self.visibility_button.setCheckable(True)
-        self.visibility_button.setAutoRaise(True)
-        self.visibility_button.setCursor(Qt.PointingHandCursor)
-        self.visibility_button.toggled.connect(self.set_key_visible)
-
-    def set_key_visible(self, visible):
-        position = self.cursorPosition()
-        start = self.selectionStart()
-        length = len(self.selectedText())
-        self.setEchoMode(QLineEdit.Normal if visible else QLineEdit.Password)
-        if start >= 0:
-            self.setSelection(start + length, -length) if position == start else self.setSelection(start, length)
-        else:
-            self.setCursorPosition(position)
-        label = '隐藏' if visible else '显示'
-        self.visibility_button.setText(label)
-        self.visibility_button.setToolTip(label + ' API Key')
-        self.visibility_button.setAccessibleName(label + ' API Key')
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.visibility_button.setGeometry(self.width() - 50, 3, 46, self.height() - 6)
 
 
 class SubtitleWindow(LearningWidget):
@@ -137,10 +98,6 @@ class AnnotationWindow(QWidget):
         root = QVBoxLayout(self)
         top = QHBoxLayout()
         self.key = ApiKeyEdit()
-        try:
-            self.key.setText(core.load_deepseek_api_key())
-        except ValueError as exc:
-            self.key.setToolTip(f'启动时读取密钥失败：{exc}\n请输入 API Key；请求不会重新读取本地配置。')
         self.model = QComboBox()
         self.model.setEditable(True)
         self.model.addItems(MODELS)
@@ -249,7 +206,7 @@ class AnnotationWindow(QWidget):
         splitter.addWidget(panel)
         splitter.setSizes([420, 700])
         root.addWidget(splitter)
-        self.status = QLabel('先标注，点击后按需解释；同一文本内缓存解释。密钥不落盘。')
+        self.status = QLabel('先标注，点击后按需解释；同一文本内缓存解释。点击显示可编辑密钥，编辑完成后自动保存到本地。')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
         root.addWidget(self.status)

@@ -35,6 +35,28 @@ class CredentialTests(unittest.TestCase):
             DEEPSEEK_CONFIG_PATH=repository or self.folder_path / 'absent-repository.json',
         )
 
+    def test_local_save_creates_user_file_and_updates_existing_repository_file(self):
+        user = self.folder_path / 'user' / self.path.name
+        with self.environment(), self.sources(user=user, repository=self.path):
+            self.write({'other': 42, 'api_key': 'old'})
+            core.save_deepseek_api_key(' new ')
+            self.assertEqual(json.loads(self.path.read_text()), {'other': 42, 'api_key': 'new'})
+            self.assertFalse(user.exists())
+            self.path.unlink()
+            core.save_deepseek_api_key('first')
+            self.assertEqual(core.load_deepseek_api_key(user), 'first')
+
+    def test_invalid_edits_and_broken_files_do_not_overwrite_credentials(self):
+        with self.environment(IA_LEARNING_CONFIG_PATH=str(self.path)):
+            core.save_deepseek_api_key('original')
+            with self.assertRaises(ValueError):
+                core.save_deepseek_api_key('invalid key')
+            self.assertEqual(core.load_deepseek_api_key(), 'original')
+            self.path.write_text('{')
+            with self.assertRaises(ValueError):
+                core.save_deepseek_api_key('replacement')
+            self.assertEqual(self.path.read_text(), '{')
+
     def test_default_candidates_keep_repository_root_last(self):
         self.assertEqual(core.DEEPSEEK_CONFIG_PATH, ROOT / 'deepseek_api_key.json')
         with self.environment():

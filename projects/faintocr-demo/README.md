@@ -36,4 +36,4 @@ Demo 只需要 Qt 界面，见 `requirements-demo.txt`（`PySide6-Essentials==6.
 
 提示词位置按 `ia_learning_core.prompt_dir()` 解析：`IA_PROMPT_DIR` 环境变量 → 源码检出时的包内 `prompts/`（改动随 Git 记录）→ 安装后的用户目录 `%APPDATA%\IA\ia-learning-core\prompts\`（首次从包内默认值复制）。Demo 使用当前编辑区草稿，正式版只读取已保存的文件。安装包更新时保留用户修改的提示词。
 
-程序仅在启动时读取本地密钥并填入输入框，顺序为 `DEEPSEEK_API_KEY` → `IA_LEARNING_CONFIG_PATH` → 用户配置目录 → 仓库根目录。显式配置路径无效时不会回退。此后标注与解释请求只使用输入框当前的完整密钥；清空后提示输入，不再读取本地配置。输入框使用原生密码模式，逐位显示圆点；点击右侧“显示／隐藏”按钮切换完整密钥的可见性，支持正常输入、选择和编辑。可用 Ctrl+A 后粘贴替换完整密钥。密钥不会写入配置文件、请求体或界面历史。
+Demo 与 FaintOCR 共用[本地密钥配置](../../README.md#deepseek-api-key)。启动时读取，默认打码只读。点击「显示」后可编辑，按回车、移开焦点或点击「隐藏」自动保存。清空后不会回退到其他密钥。
