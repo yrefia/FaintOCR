@@ -7,7 +7,9 @@
 | `projects/faintocr/main.py` | 英文 OCR 原文或游戏词库命中的英文译文 | 选区、识别、双语字幕、复制与导出、稳定后自动学习 |
 | `projects/faintocr-demo/main.py` | 手动输入、示例或本地 JSON | 提示词编辑、请求快照、JSON 诊断、离线演示 |
 
-在正式版的 **设置 → F 英语学习** 中选模式。初始为「关闭」。选择「手动学习」后点击字幕窗的「学习」，或选择「自动学习」在字幕窗可见且英文稳定 800 毫秒后标注。联网学习会把英文字幕及相关问题发给 DeepSeek，可能产生费用。单击标注看速览，再次点击或双击进入详解和追问。详见[使用说明](projects/faintocr/README.md#英语学习)。
+在正式版的 **设置 → F 英语学习** 中选模式。初始为「关闭」。选择「手动学习」后点击字幕窗的「学习」，或选择「自动学习」在字幕窗可见且英文稳定 500 毫秒后发起标注。联网学习会把英文字幕及相关问题发给 DeepSeek，可能产生费用。
+
+悬停标注即可查看随标注返回的速览，单击查看流式详解。点击详解下方的输入框、再次单击同一标注或双击标注可展开 AI 面板。鼠标从标注移向卡片时可跨过中间的空隙，移向别处或离开卡片时自动收起。详见[使用说明](projects/faintocr/README.md#英语学习)。
 
 需要在普通截图中保留字幕时，右键悬浮球，选择 **截图隐身 → 仅 OCR 截图时**。默认仍为「始终隐身」。详见[截图隐身说明](projects/faintocr/README.md#截图隐身)。
 
@@ -34,6 +36,7 @@ packages/ia_learning_core/
 ├── view.py                       # 排版、绘制、悬停及命中检测
 ├── subtitle.py                   # 标注选择、滚动和浮窗联动
 ├── explanations.py               # 速览、详解与追问
+├── entries.py                    # 双解词条与语法规则排版
 └── prompts/                      # annotation / explanation / detail / followup
 tests/                            # 单元测试和集成检查
 hover-isolation/                  # 历史动画实验及固定快照
@@ -121,11 +124,11 @@ FaintOCR 的「设置 → F 英语学习」和 Demo 顶栏共用本地密钥。�
 
 直接调用共享核心时，显式传入的非空 `key` 优先，其次为 `DEEPSEEK_API_KEY`，最后查找本地文件。指定了 `IA_LEARNING_CONFIG_PATH` 时不会回退到其他文件。
 
-核心调用接口为 `annotate(source, prompt, model, key=None)` 和 `explain(number, prompt, model, key=None)`（`key` 为仅限关键字参数）；测试可通过 `LearningCore(config_path=...)` 指定临时配置，避免接触真实密钥。
+两个应用使用 `LearningCore.annotate()` 获取标注和速览，使用 `LearningCore.discuss()` 获取详解和追问。测试可通过 `LearningCore(config_path=...)` 指定临时配置，避免接触真实密钥。
 
 ## 提示词
 
-两个入口通过 `ia_learning_core.prompt_path()` 取 `annotation.txt`、`explanation.txt`、`detail.txt` 与 `followup.txt`，不扫描目录、不解析文件名版本、不自动选择兼容版本。加载失败会在编辑器中显示具体错误，不会回退到其他文件。
+两个入口通过 `ia_learning_core.prompt_path()` 取 `annotation.txt`（标注与速览）、`detail.txt`（详解）与 `followup.txt`（追问）。`explanation.txt` 仅为旧的独立 `explain()` 接口保留。加载失败会在编辑器中显示具体错误，不会回退到其他文件。
 
 提示词位置按运行方式解析（`ia_learning_core.prompt_dir()`）：
 
@@ -153,7 +156,7 @@ Demo 支持编辑、保存、重新加载和未保存修改提醒。Demo 请求�
 .venv\Scripts\python.exe -B tests/check_faintocr.py
 ```
 
-最后一项用生成的图片实际调用 RapidOCR，检查后台识别、字幕输出、测试词库匹配、英文标注、双击详解和退出保存。DeepSeek 使用本地模拟响应。模型缺失时可能联网下载。要单独运行两端学习功能的一致性和连续字幕测试，可使用 `-m unittest discover -s tests -p test_faintocr_learning.py`。
+最后一项用生成的图片实际调用 RapidOCR，检查后台识别、字幕输出、测试词库匹配、英文标注、悬停速览、单击详解、双击展开 AI 和退出保存。DeepSeek 使用本地模拟响应。模型缺失时可能联网下载。要单独运行两端学习功能的一致性和连续字幕测试，可使用 `-m unittest discover -s tests -p test_faintocr_learning.py`。
 
 排查 Windows 透明字幕重影时，运行 `.venv\Scripts\python.exe -B tests/check_faintocr.py --native`。它会在显示学习字幕和打开详解后检查正文、按钮是否仍与字幕窗共用绘制表面，并读取五个窗口在三种模式下的截图排除状态。加上 `--capture` 可在真实字幕窗下放置测试色块，对比普通截图、主线程和后台线程取图的像素，不保存屏幕内容。
 
@@ -168,7 +171,7 @@ Demo 支持编辑、保存、重新加载和未保存修改提醒。Demo 请求�
 | `projects/faintocr-demo/main.py` | `Demo 5.5.0.py`，采用共享 core/view 的独立应用 |
 | `packages/ia_learning_core/core.py` | `core.py`，从 Demo 拆分的学习核心 |
 | `packages/ia_learning_core/view.py` | `view.py`，从 Demo 拆分的 Qt 标注视图 |
-| `packages/ia_learning_core/prompts/annotation.txt` | `An_Demo 5.4.3_03.txt`，标注提示词，正文保持原样 |
+| `packages/ia_learning_core/prompts/annotation.txt` | 源自 `An_Demo 5.4.3_03.txt`，6.3.0 增加随标注返回的速览 |
 | `packages/ia_learning_core/prompts/explanation.txt` | `Ex_Demo 5.4.2_01.txt`，解释提示词，正文保持原样 |
 | `tests/test_demo.py` | Demo 真实 Qt 与对照回归检查 |
 | `packages/ia_learning_core/__init__.py` | 整理时新增的包入口；本轮加入提示词目录解析（`prompt_dir` / `prompt_path`） |
@@ -339,6 +342,10 @@ Demo 支持编辑、保存、重新加载和未保存修改提醒。Demo 请求�
 # - 高亮按字段路径与转义位置映射；编辑返回文本后须重新应用，避免跳到过期位置。
 """FaintOCR Demo 5.4.3. Run with the project .venv Python (PySide6)."""
 ```
+
+### FaintOCR 与 Demo 6.3.0
+
+悬停即显示随标注返回的速览。单击后携带上下文和速览请求详解，按返回的 JSON 逐步排版双解义项、短语核心词或语法规则与扩展。点输入框、再次单击或双击标注即可展开 AI 追问。两层面板均支持移出收起。正式版的自动学习稳定等待从 800 毫秒缩短到 500 毫秒。
 
 ### FaintOCR 与 Demo 6.2.0
 

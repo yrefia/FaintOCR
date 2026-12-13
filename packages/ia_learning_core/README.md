@@ -6,10 +6,10 @@
 | --- | --- |
 | `core.py` | 标准库实现的请求、解析、后台任务及提示词文件读写 |
 | `settings.py`、`session.py` | 模型、运行时设置读取、对话历史 |
-| `controller.py` | 管理单个学习文档、选择、解释请求、延迟速览、缓存和事件轮询 |
+| `controller.py` | 管理单个学习文档、选择、本地速览、详解请求、缓存和事件轮询 |
 | `view.py`、`subtitle.py` | Qt 排版和绘制、悬停、选中、跨行定位及浮窗联动 |
-| `explanations.py` | 速览卡片、Markdown 详解与追问面板 |
-| `prompts/` | 标注、速览、详解和追问四套提示词 |
+| `explanations.py`、`entries.py` | 速览与详解面板、双解词条和语法规则排版、AI 追问 |
+| `prompts/` | 标注与速览、详解、追问，另保留旧版独立解释提示词 |
 
 ## 接入方式
 
@@ -26,9 +26,23 @@
 可验证的标签范围；不等待句子对象或 `annotations` 数组闭合。属性未到达时显示
 “属性接收中”，暂不请求解释，完整属性记录到达后补齐；最终结果仍按原规则校验。
 不补猜未完成的 JSON 字段。宿主必须保持生成状态，直到收到最终成功或失败事件；
-断流时保留预览，但提示结果不完整。解释请求仍使用非流式 JSON。
+断流时保留预览，但提示结果不完整。
 默认传输支持 `request_annotations(key, payload, on_delta=callback)`，回调接收累计文本；
 原有注入的双参数 transport 仍返回完整响应体。旧 revision 的增量和终态均被丢弃。
+
+## 双解速览与流式详解
+
+`annotations` 中的每条记录可携带 `preview`。属性对象闭合后，悬停即可显示本地速览。单词使用 `ipa`、`pos`、`zh`、`en`，短语只用 `zh`、`en`，语法用 `pos`、`zh` 表示细分名称和规则。`preview_fields(item)` 和 `preview_text(item)` 过滤无关字段并限制显示长度，保留 `item['annotation']` 的原始内容。旧记录缺少速览时仍可单击请求详解。两个入口均不再自动调用独立的 `explain()`。
+
+`LearningCore.discuss(number, prompt, model, turns, key=..., detail_prompt=...)` 用于详解与追问，返回提交的请求体。首条用户消息包含 `english` 全文和所选 `annotation`，其中包括 `source`、`spans` 和已有的 `preview`。首次详解传空的 `turns`，追问时传入已有回答及新问题，使用独立的追问提示词，并用 `detail_prompt` 指定首次详解的提示词。宿主应串行发送同一会话的请求。
+
+默认传输使用 SSE。`poll()` 的 `discussion` 事件以 `partial=True` 表示生成中，每轮每个会话只取最新进度。详解的 `data` 为已收齐字段的累计字典，界面按纯文本排版。追问及兼容的旧格式从 `explanation` 字段提取累计 Markdown 字符串。
+
+- 单词的 `senses` 按 `role` 的 `context`、`distinctive`、`common` 顺序展示，每义含 `ipa`、`pos`、`en`、`zh`、`phrases` 和 `examples`。
+- 短语先展示整体的 `senses`，再展示核心词 `core.word` 和 `core.senses`。
+- 语法的 `grammar` 和 `extension` 分别包含 `name`、`rule`、`pattern` 和 `examples`。
+
+只有成功的终态写入对话历史。断流、截断或格式错误可重试。会话令牌由文档版本、句序号、句内 ID、原文范围、标准形式、子类、详解提示词和模型名组成，标注下标变化时仍可识别同一条目。关闭浮窗后进度仍归属原会话，不会自动重开浮窗。
 
 ## 安装
 
@@ -56,7 +70,7 @@
 
 提示词编辑器仅位于 Demo，正式版通过同一套路径读取已保存的文件。
 
-`LearningCore.discuss(number, prompt, model, turns, key=..., detail_prompt=...)` 用于详解与追问。宿主管理对话历史，将已有回答及新问题放入 `turns`，首次详解传空列表。返回值是提交的请求体。`poll()` 以 `discussion` 事件返回结果，追问使用独立的 prompt，并通过 detail_prompt 指定首次详解的提示词。令牌通过文档版本、句序号、句内 ID、原文范围、标准形式、子类、详解提示词和模型名区分会话，流式更新改变列表下标时仍可识别同一条目。宿主应串行发送同一会话的请求。这些结果不写入 `explain()` 的速览缓存。
+## 标注容错
 
 标注输出恢复 `source` 字段，用于定位原句和校验标注文本。缺少该字段的历史输出仍兼容读取，从 `annotated` 推导原句。按输入顺序定位，
 不做模糊文本匹配；当前句失败后，后续句可通过剩余原文的唯一精确匹配恢复，明确提示遗漏。解释请求中的 `annotation.source` 由程序补齐。

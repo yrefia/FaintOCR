@@ -2,8 +2,7 @@
 
 from collections import OrderedDict
 
-from PySide6.QtCore import QObject, QTimer, Signal, Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import core
 from .session import Conversation
@@ -30,14 +29,12 @@ class LearningController(QObject):
         self.cache_size = cache_size
         self._annotations = OrderedDict()
         self._cache_key = None
+        self._waiting_ai = False
 
-        self.quick_timer = QTimer(self)
-        self.quick_timer.setSingleShot(True)
-        self.quick_timer.setTimerType(Qt.PreciseTimer)
-        self.quick_timer.timeout.connect(self.request_preview)
+        subtitle.preview_requested.connect(self.hover_item)
         subtitle.selected.connect(self.select_item)
-        subtitle.dismissed.connect(self.core.clear_selection)
-        subtitle.dismissed.connect(self.quick_timer.stop)
+        subtitle.dismissed.connect(self.leave_item)
+        subtitle.preview.clicked.connect(self.expand_preview)
         subtitle.panel.asked.connect(self.ask)
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self.poll)
@@ -75,7 +72,7 @@ class LearningController(QObject):
             self.local_answer = None
             self._cache_key = key
             self.render()
-            self.request_sent.emit('第一层 · 标注', result['payload'])
+            self.request_sent.emit('标注与速览', result['payload'])
         return result['state']
 
     def apply_json(self, source, raw, *, local_answer=None):
@@ -96,98 +93,96 @@ class LearningController(QObject):
         waiting = previous is not None and self.subtitle.items[previous].get('metadata_pending')
         self.subtitle.set_content(self.source, self.items, self.layers)
         current = self.subtitle.current
-        if waiting and current is not None and not self.items[current].get('metadata_pending'):
-            if self.subtitle.waiting_detail:
+        if waiting and current is not None:
+            if self.items[current].get('metadata_pending') and self.core.annotation_pending:
+                return
+            if self.subtitle.waiting_detail and not self.items[current].get('metadata_pending'):
                 self.expand(current)
             else:
-                self.request_preview()
+                self.show_preview(current)
 
-    def display_explanation(self, number, text):
-        if self.subtitle.current != number or self.subtitle.panel.isVisible():
-            return
+    def leave_item(self):
+        chat = self.chats.get(self.chat_token)
+        if chat is not None and not (chat.pending and chat.question):
+            chat.draft = self.subtitle.panel.input.text()
+        self.chat_token = None
+        self._waiting_ai = False
+
+    def show_preview(self, number, error=''):
+        """The preview travels with the annotation, even for cached and offline documents."""
+        item = self.items[number]
+        if item.get('metadata_pending'):
+            error = '正在接收标注…' if self.core.annotation_pending else '标注不完整，请重试。'
+        text = core.preview_text(item)
+        if not text and not error:
+            error = '此标注未附速览，点击查看详解。'
         anchor = self.subtitle.anchor()
         if anchor is not None:
-            self.subtitle.preview.present(self.items[number], text, anchor)
-        item = self.items[number]
+            self.subtitle.preview.present(item, error, anchor)
         quotes = ' / '.join(self.source[a:b] for a, b in item['ranges'])
         self.description_changed.emit(
-            f"{item['subtype'] + ' · ' if item['subtype'] else ''}{item['unit']}\n原文：{quotes}\n{text}"
+            f"{item['subtype'] + ' · ' if item['subtype'] else ''}{item['unit']}\n原文：{quotes}\n{error or text}"
         )
 
-    def select_item(self, number, double=False):
-        if not 0 <= number < len(self.items):
-            return
-        if self.subtitle.current == number:
-            if self.subtitle.preview.isVisible():
-                self.expand(number)
-            return
-        double = double or (self.subtitle.panel.isVisible() and self.subtitle.current is None)
+    def expand_preview(self):
+        if self.subtitle.current is not None:
+            self.select_item(self.subtitle.current)
+
+    def _choose(self, number):
         self.subtitle.dismiss()
         self.subtitle.current = number
         self.subtitle.last_key = core.annotation_key(self.items[number])
-        self.subtitle.waiting_detail = double
         self.item_selected.emit(number)
-        if double and not self.items[number].get('metadata_pending'):
-            self.expand(number)
-            return
-        if self.offline:
-            self.display_explanation(number, self.local_answer(number, False))
-            return
-        # Show the card immediately but don't bill a separate preview for a double click.
-        try:
-            self.settings.key()
-            token = self.core.explanation_token(number, self.settings.prompt('explanation.txt'), self.settings.model())
-        except ValueError as exc:
-            self.display_explanation(number, str(exc))
-            return
-        if self.items[number].get('metadata_pending') or token in self.core.explanation_cache:
-            self.request_preview()
-        else:
-            self.display_explanation(number, '正在解释…')
-            self.quick_timer.start(QApplication.doubleClickInterval())
 
-    def request_preview(self):
-        number = self.subtitle.current
-        if number is None or self.subtitle.panel.isVisible():
+    def hover_item(self, number):
+        if not 0 <= number < len(self.items) or self.subtitle.panel.isVisible() or self.subtitle.waiting_detail:
             return
-        try:
-            result = self.core.explain(
-                number, self.settings.prompt('explanation.txt'), self.settings.model(), key=self.settings.key()
-            )
-        except ValueError as exc:
-            self.display_explanation(number, str(exc))
+        if self.subtitle.current != number:
+            self._choose(number)
+        self.show_preview(number)
+
+    def select_item(self, number, double=False):
+        """A click always requests detail. A repeated click just opens the AI pane."""
+        if not 0 <= number < len(self.items):
             return
-        self.display_explanation(number, result['text'])
-        if result['payload'] is not None:
-            self.request_sent.emit('第二层 · 速览', result['payload'])
+        if self.subtitle.current != number:
+            self._choose(number)
+        elif self.subtitle.panel.isVisible():
+            self.subtitle.panel.expand_ai()
+            return
+        self._waiting_ai = double or self.subtitle.waiting_detail
+        self.expand(number)
 
     def expand(self, number):
         item = self.items[number]
         anchor = self.subtitle.anchor()
         if item.get('metadata_pending'):
             self.subtitle.waiting_detail = True
+            self.show_preview(number)
             return
+        self.subtitle.waiting_detail = False
         if anchor is None:
             anchor = self.subtitle.window().frameGeometry()
-        self.core.clear_selection()
-        self.quick_timer.stop()
         origin = self.subtitle.preview.geometry() if self.subtitle.preview.isVisible() else anchor
-        self.subtitle.preview.hide()
-        self.description_changed.emit(f"{item['unit']} · 详解与追问请查看浮动面板。")
         try:
             detail = self.settings.prompt('detail.txt')
         except ValueError as exc:
-            self.display_explanation(number, str(exc))
+            self.show_preview(number, str(exc))
             return
+        self.subtitle.preview.hide()
+        self.description_changed.emit(f"{item['unit']} · 详解与追问请查看浮动面板。")
         self.chat_token = self.core.explanation_token(number, detail, self.settings.model())
         chat = self.chats.setdefault(self.chat_token, Conversation())
         panel = self.subtitle.panel
         self.subtitle.panel_button.setChecked(True)
-        panel.present(item, anchor, origin, self.offline)
+        panel.present(item, anchor, origin, self.offline, chat.draft)
+        if self._waiting_ai:
+            panel.expand_ai()
+        self._waiting_ai = False
         if self.offline:
-            chat.answer = self.local_answer(number, True)
-        if chat.answer or chat.pending:
-            panel.render(chat, self.offline)
+            chat.answer = self.local_answer(number)
+        if chat.answer or chat.pending or chat.error:
+            panel.render(chat)
         else:
             self.ask('')
 
@@ -195,7 +190,7 @@ class LearningController(QObject):
         if self.offline or self.subtitle.panel.isHidden() or self.chat_token not in self.chats:
             return
         chat = self.chats[self.chat_token]
-        if chat.pending or (chat.answer and not question):
+        if chat.pending or bool(chat.answer) != bool(question):
             return
         number = self.subtitle.current
         if number is None:
@@ -203,6 +198,9 @@ class LearningController(QObject):
         detail_prompt, model = self.chat_token[-2:]
         chat.question = question
         chat.error = ''
+        chat.partial = ''
+        if question:
+            chat.draft = ''
         try:
             if not chat.answer and detail_prompt != self.settings.prompt('detail.txt'):
                 self.expand(number)
@@ -215,7 +213,7 @@ class LearningController(QObject):
             chat.finish(str(exc), False)
         else:
             chat.pending = True
-            self.request_sent.emit('追问' if question else '语境详解', payload)
+            self.request_sent.emit('追问' if question else '详解', payload)
         self.subtitle.panel.render(chat)
 
     def poll(self):
@@ -224,7 +222,10 @@ class LearningController(QObject):
                 token = event['token']
                 chat = self.chats.get(token)
                 if chat is not None:
-                    chat.finish(event['data'], event['success'])
+                    if event.get('partial'):
+                        chat.partial = event['data']
+                    else:
+                        chat.finish(event['data'], event['success'])
                     if (
                         token == self.chat_token
                         and self.subtitle.current is not None
@@ -232,15 +233,7 @@ class LearningController(QObject):
                     ):
                         self.subtitle.panel.render(chat)
                 continue
-            if event['kind'] == 'explanation':
-                number = self.subtitle.current
-                if (
-                    event['selected']
-                    and number is not None
-                    and event['token'] == self.core.selected_explanation
-                    and event['token'][1] == core.annotation_key(self.items[number])
-                ):
-                    self.display_explanation(number, event['data'])
+            if event['kind'] != 'annotation':
                 continue
             document = event.get('document')
             if document is not None:
@@ -259,7 +252,6 @@ class LearningController(QObject):
             self.annotation_received.emit(event)
 
     def close(self):
-        self.quick_timer.stop()
         self.poll_timer.stop()
         self.subtitle.dismiss()
         self.core.close()

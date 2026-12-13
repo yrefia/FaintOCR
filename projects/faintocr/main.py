@@ -282,10 +282,10 @@ class I18n:
             "learn_word": "单词",
             "learn_phrase": "表达与词块",
             "learn_grammar": "句法结构",
-            "learn_hint": "手动模式点击字幕窗的「学习」。自动模式在英文稳定后发送。英文字幕和追问会提交给 DeepSeek，可能产生费用。单击标注速览，双击详解。",
+            "learn_hint": "手动模式点击字幕窗的「学习」。自动模式在英文稳定 {} 毫秒后发送。英文字幕和追问会提交给 DeepSeek，可能产生费用。悬停速览，单击详解，双击展开 AI 追问，移开鼠标收起。",
             "learn_start": "学习",
             "learn_detail": "详解",
-            "learn_detail_hint": "打开或收起语境详解",
+            "learn_detail_hint": "打开或收起详解与追问",
             "learn_follow": "跟随",
             "learn_retry": "重试",
             "learn_paused": "正在阅读 · 已有新字幕，点击「跟随」切换",
@@ -294,7 +294,7 @@ class I18n:
             "learn_stable": "自动学习 · 等待字幕稳定",
             "learn_pending": "正在标注 · 已识别 {} 项",
             "learn_partial": "标注不完整 · 已保留 {} 项，可重试",
-            "learn_ready": "已标注 {} 项 · 单击速览，双击详解",
+            "learn_ready": "已标注 {} 项 · 悬停速览，单击详解，双击追问",
             "learn_missing_key": "请在本地配置文件中填写 API Key 并重启程序。",
             "ui_interface_language": "界面语言",
             "ui_capture_mode": "截图隐身",
@@ -580,7 +580,7 @@ class I18n:
             "learn_word": "Words",
             "learn_phrase": "Expressions",
             "learn_grammar": "Grammar",
-            "learn_hint": "Click Study in manual mode. Automatic mode sends stable English subtitles. English text and follow-up questions go to DeepSeek and may incur charges. Click for a preview or double-click for details.",
+            "learn_hint": "Click Study in manual mode. Automatic mode waits {} ms for stable English text. Subtitles and questions go to DeepSeek and may incur charges. Hover to preview, click for details, double-click to chat, and move away to close.",
             "learn_start": "Study",
             "learn_detail": "Details",
             "learn_detail_hint": "Show or hide the explanation",
@@ -592,7 +592,7 @@ class I18n:
             "learn_stable": "Automatic · Waiting for stable text",
             "learn_pending": "Annotating · {} items",
             "learn_partial": "Partial result · {} items, retry available",
-            "learn_ready": "{} items · Click to preview, double-click for details",
+            "learn_ready": "{} items · Hover to preview, click for details, double-click to chat",
             "learn_missing_key": "Set the API key in the local configuration file and restart.",
             "ui_interface_language": "Interface Language",
             "ui_capture_mode": "Hide from screenshots",
@@ -6934,11 +6934,10 @@ class SettingsWindow(SoftWidget):
             self.learning_layers[name] = check
             layers.addWidget(check)
         layout.addLayout(layers)
-        hint = QtWidgets.QLabel(I18n.get("learn_hint"))
-        hint.setProperty("i18nKey", "learn_hint")
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        self.learning_hint = QtWidgets.QLabel(I18n.get("learn_hint", LearningAdapter.STABLE_MS))
+        self.learning_hint.setObjectName("hint")
+        self.learning_hint.setWordWrap(True)
+        layout.addWidget(self.learning_hint)
         self.apply_learning_settings()
         return frame
 
@@ -7158,6 +7157,7 @@ class SettingsWindow(SoftWidget):
             if hasattr(slider, "_value_formatter"):
                 slider._value_label.setText(slider._value_formatter(slider.value()))
         self.learning_key.set_language(I18n.current_lang == "en_US")
+        self.learning_hint.setText(I18n.get("learn_hint", LearningAdapter.STABLE_MS))
         for index, mode in enumerate(Config.CAPTURE_MODES):
             self.capture_mode.setItemText(index, I18n.get("ui_capture_" + mode))
         for index, key in enumerate(self.LEARNING_MODES):

@@ -96,7 +96,7 @@ MAX_EXPLANATION_CHARS = 320
 # 5.4.3 用 8192 / 60 秒：6000 字符原文实测输出约 5.6k–8.2k tokens，会被截断（finish_reason=length）；
 # deepseek-v4-pro 约 160 tokens/秒，16384 tokens 需约 100 秒，因此一并放宽超时。
 ANNOTATION_MAX_TOKENS = 16384
-DISCUSSION_MAX_TOKENS = 2048
+DISCUSSION_MAX_TOKENS = 4096
 REQUEST_TIMEOUT = 180
 PHRASE_UNDERLINE_COLOR = "#7BDCE8"
 
@@ -494,9 +494,11 @@ def extract_choice(body):
     return content, choice.get('finish_reason')
 
 
-def response_json(body):
+def response_json(body, *, require_complete=False):
     """Decode actual JSON; no reconstruction of truncated or malformed content."""
-    content, _ = extract_choice(body)
+    content, reason = extract_choice(body)
+    if require_complete and reason not in (None, 'stop'):
+        raise ValueError('响应未完整生成，请重试。')
     if not content.strip():
         raise ValueError("模型返回空内容。")
     try:
@@ -516,6 +518,32 @@ def annotation_key(item):
     return (annotation['sentence_index'], annotation['id'], tuple(item['ranges']))
 
 
+def preview_fields(item):
+    """Read a compact dictionary entry without altering the original annotation."""
+    preview = item['annotation'].get('preview')
+    if not isinstance(preview, dict):
+        return {}
+    fields = {}
+    category = item.get('category', 'word')
+    for key, limit in (('ipa', 64), ('pos', 32), ('zh', 64), ('en', 88)):
+        if category == 'phrase' and key not in ('zh', 'en'):
+            continue
+        if category == 'grammar' and key not in ('pos', 'zh'):
+            continue
+        value = preview.get(key)
+        if isinstance(value, str) and value.strip():
+            value = ' '.join(value.split())
+            fields[key] = value if len(value) <= limit else value[:limit - 1] + '…'
+    return fields
+
+
+def preview_text(item):
+    """Plain text for the inspector or a host without a formatted preview."""
+    fields = preview_fields(item)
+    meta = '  ·  '.join(filter(None, (fields.get('ipa'), fields.get('pos'))))
+    return '\n'.join(filter(None, (meta, fields.get('zh'), fields.get('en'))))
+
+
 def compose_explanation_payload(source, item, prompt, model):
     payload = compose_annotation_payload(source, prompt, model)
     annotation = None if item is None else item['annotation']
@@ -523,6 +551,13 @@ def compose_explanation_payload(source, item, prompt, model):
     payload['response_format'] = {'type':'json_object'}
     payload['stream'] = False
     payload['max_tokens'] = 768
+    return payload
+
+
+def compose_discussion_payload(source, item, prompt, model, turns=()):
+    payload = compose_explanation_payload(source, item, prompt, model)
+    payload.update(stream=True, max_tokens=DISCUSSION_MAX_TOKENS)
+    payload['messages'].extend(turns)
     return payload
 
 
@@ -535,11 +570,114 @@ def format_request(payload):
     return '\n\n'.join(sections)
 
 
-def parse_explanation(body):
-    value = response_json(body)
+_SENSE_ROLES = ('context', 'distinctive', 'common')
+
+
+def _detail_strings(record, keys):
+    if not isinstance(record, dict):
+        return {}
+    result = {}
+    for key in keys:
+        text = record.get(key)
+        if isinstance(text, str) and text.strip() and not re.search(r'[\ud800-\udfff]', text):
+            result[key] = text.strip()
+    return result
+
+
+def _detail_record(record, fields, lists, partial):
+    """Keep closed fields during streaming, complete bilingual pairs in history."""
+    if not isinstance(record, dict):
+        return {}
+    result = _detail_strings(record, fields)
+    for key in lists:
+        pairs = record.get(key)
+        if not isinstance(pairs, list):
+            continue
+        for pair in pairs:
+            clean = _detail_strings(pair, ('en', 'zh'))
+            if clean and (partial or len(clean) == 2):
+                result.setdefault(key, []).append(clean)
+                if len(result[key]) == 2:
+                    break
+    if not partial and len(result) != len(fields) + len(lists):
+        return {}
+    return result
+
+
+def _detail_senses(records, partial):
+    if not isinstance(records, list):
+        return []
+    by_role = {}
+    for record in records:
+        sense = _detail_record(record, ('role', 'ipa', 'pos', 'zh', 'en'), ('phrases', 'examples'), partial)
+        role = sense.get('role')
+        if role in _SENSE_ROLES:
+            by_role.setdefault(role, sense)
+    if not partial and 'context' not in by_role:
+        return []
+    return [by_role[role] for role in _SENSE_ROLES if role in by_role]
+
+
+def _structured_detail(value, category, *, partial=False):
+    """Return only fields appropriate for the selected annotation category."""
+    result = {}
+    if category == 'grammar':
+        for key in ('grammar', 'extension'):
+            section = _detail_record(value.get(key), ('name', 'rule', 'pattern'), ('examples',), partial)
+            if section:
+                result[key] = section
+        if not partial and len(result) != 2:
+            raise ValueError('句法讲解或拓展缺少名称、规则、句型或双语例句，请重试。')
+        return result
+
+    senses = _detail_senses(value.get('senses'), partial)
+    if senses:
+        result['senses'] = senses
+    elif not partial:
+        raise ValueError('本句义缺少读音、词性、双语释义、搭配或例句，请重试。')
+    if category == 'phrase':
+        entry = value.get('core')
+        word = _detail_strings(entry, ('word',))
+        if isinstance(entry, dict):
+            senses = _detail_senses(entry.get('senses'), partial)
+            if senses:
+                word['senses'] = senses
+        if not partial and len(word) != 2:
+            raise ValueError('短语缺少核心词或完整的核心词义项，请重试。')
+        if word:
+            result['core'] = word
+    return result
+
+
+def parse_explanation(body, *, require_complete=False, category=None):
+    value = response_json(body, require_complete=require_complete)
+    if category and isinstance(value, dict) and 'explanation' not in value:
+        return _structured_detail(value, category)
     if not isinstance(value, dict) or not isinstance(value.get('explanation'), str) or not value['explanation'].strip():
         raise ValueError('响应缺少可显示的 explanation 文本。')
     return value['explanation']
+
+
+# Only decode complete JSON string units. An SSE boundary may split an escape,
+# a UTF-16 surrogate pair, or the closing quote. The final response is validated
+# independently by parse_explanation, including the surrounding JSON object.
+_EXPLANATION_PREFIX = re.compile(
+    r'^\s*\{\s*"explanation"\s*:\s*"((?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*)'
+)
+
+
+def _discussion_preview(raw, category=None):
+    match = _EXPLANATION_PREFIX.match(raw)
+    if not match:
+        if category:
+            value, _ = decode_json_prefix(raw)
+            if isinstance(value, dict):
+                return _structured_detail(value, category, partial=True)
+        return ''
+    text = json.loads('"' + match[1] + '"')
+    if text and '\ud800' <= text[-1] <= '\udbff':
+        text = text[:-1]
+    return text
 
 
 def read_annotation_stream(response, on_delta=None):
@@ -734,6 +872,7 @@ class LearningCore:
         self._events = queue.Queue()
         self._snapshot_lock = threading.Lock()
         self._latest_annotation = None
+        self._latest_discussions = {}
         self._annotation_running = False
         self._next_annotation = None
         self._closed = False
@@ -742,6 +881,7 @@ class LearningCore:
         with self._snapshot_lock:
             self.revision += 1
             self._latest_annotation = None
+            self._latest_discussions.clear()
             self._next_annotation = None
         self.explanation_cache.clear()
         self.explanation_pending.clear()
@@ -779,18 +919,35 @@ class LearningCore:
                 return
             self._latest_annotation = event
 
-    def _launch(self, kind, token, key, payload):
+    def _publish_discussion(self, token, data, started):
+        """Each conversation keeps at most one pending detail or follow-up."""
+        with self._snapshot_lock:
+            if self._closed or token[0] != self.revision:
+                return
+            self._latest_discussions[token] = {
+                'kind': 'discussion', 'token': token, 'success': True, 'partial': True,
+                'data': data, 'elapsed': time.monotonic() - started,
+            }
+
+    def _launch(self, kind, token, key, payload, *, detail_category=None):
         snapshot = copy.deepcopy(payload)
         source = self.document['source']
         def run():
             latest_document = None
+            latest_discussion = None
             started = time.monotonic()
             try:
-                if kind == 'annotation' and self.transport is request_annotations:
+                if snapshot.get('stream') and self.transport is request_annotations:
                     def progress(raw):
-                        nonlocal latest_document
+                        nonlocal latest_document, latest_discussion
                         if self._closed or token[0] != self.revision:
                             raise ValueError('请求已取消。')
+                        if kind == 'discussion':
+                            data = _discussion_preview(raw, detail_category)
+                            if data and data != latest_discussion:
+                                self._publish_discussion(token, data, started)
+                                latest_discussion = data
+                            return
                         latest_document = parse_annotation(source, raw.replace('\r\n', '\n').replace('\r', '\n'), partial=True)
                         self._publish_annotation({'document': latest_document, 'finish_reason': None, 'kind': kind, 'token': token, 'success': True,
                                           'partial': True, 'data': (raw, None),
@@ -801,7 +958,7 @@ class LearningCore:
                 if kind == 'annotation':
                     data = extract_choice(body)
                 else:
-                    data = parse_explanation(body)
+                    data = parse_explanation(body, require_complete=kind == 'discussion', category=detail_category)
                 event = {'kind':kind, 'token':token, 'success':True, 'data':data}
                 if kind == 'annotation':
                     latest_document = parse_annotation(source, data[0].replace('\r\n', '\n').replace('\r', '\n'))
@@ -878,27 +1035,31 @@ class LearningCore:
         return {'state':'started', 'text':'正在解释…', 'payload':payload}
 
     def discuss(self, number, prompt, model, turns, *, key=None, detail_prompt=None):
-        """Submit a JSON explanation turn. The host owns the conversation history."""
+        """Stream a detail or follow-up. Only terminal events belong in history."""
         self._ensure_open()
         items = self.document['items']
         if not 0 <= number < len(items) or items[number].get('metadata_pending'):
             raise ValueError('请等待标注属性完整后再查看详解。')
-        payload = build_explanation_payload(self.document['source'], items[number], prompt, model)
-        payload['max_tokens'] = DISCUSSION_MAX_TOKENS
-        payload['messages'].extend(turns)
+        source = self.document['source']
+        build_payload(source, prompt, model)
+        payload = compose_discussion_payload(source, items[number], prompt, model, turns)
         token = self.explanation_token(number, prompt if detail_prompt is None else detail_prompt, model)
-        self._launch('discussion', token, self._resolve_key(key), payload)
+        self._launch('discussion', token, self._resolve_key(key), payload,
+                     detail_category=None if turns else items[number]['category'])
         return payload
 
     def poll(self):
         events = []
         with self._snapshot_lock:
-            latest = self._latest_annotation
+            if self._latest_annotation is not None:
+                events.append(self._latest_annotation)
             self._latest_annotation = None
-        if latest is not None:
-            events.append(latest)
-        # Bound this tick to events already available; new work waits for the next tick.
-        for _ in range(self._events.qsize()):
+            events.extend(self._latest_discussions.values())
+            self._latest_discussions.clear()
+            # Freeze the queue boundary before releasing the snapshot lock. A
+            # later partial update must never outlive its own terminal event.
+            queued = self._events.qsize()
+        for _ in range(queued):
             try:
                 events.append(self._events.get_nowait())
             except queue.Empty:

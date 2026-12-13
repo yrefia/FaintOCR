@@ -83,7 +83,10 @@ class DemoTests(unittest.TestCase):
         source = ref['SAMPLE']
         raw = json.dumps(ref['DEMO'], ensure_ascii=False)
         self.assertEqual(self.module['SAMPLE'], source)
-        self.assertEqual(self.module['DEMO'], ref['DEMO'])
+        baseline = json.loads(json.dumps(self.module['DEMO']))
+        for record in baseline['sentences'][0]['annotations']:
+            self.assertTrue(record.pop('preview'))
+        self.assertEqual(baseline, ref['DEMO'])
         expected = ref['resolve_items'](ref['DEMO'], source)
         self.assertEqual(core.parse_annotation(source, raw)['items'], expected)
         annotation = (PROMPT_ROOT / 'annotation.txt').read_text(encoding='utf-8-sig')
@@ -110,7 +113,7 @@ class DemoTests(unittest.TestCase):
         w = self.window
         self.assertEqual(w.key.echoMode(), w.key.EchoMode.Password)
         self.assertTrue(w.prompt.toPlainText().strip())
-        self.assertTrue(w.explanation_prompt.toPlainText().strip())
+        self.assertTrue(w.detail_prompt.toPlainText().strip())
         w.demo()
         self.assertEqual(len(w.items), 6)
         self.assertEqual(w.tree.topLevelItemCount(), 6)
@@ -291,7 +294,7 @@ class DemoTests(unittest.TestCase):
         self.assertTrue(subtitle.preview.isHidden())
         self.assertEqual(subtitle.view.height(), subtitle.height())
         self.assertGreaterEqual(subtitle.height(), subtitle.view.preferred_height())
-        w.select_item(0)
+        w.learning.hover_item(0)
         self.app.processEvents()
         self.assertFalse(subtitle.preview.isHidden())
         self.assertEqual(subtitle.view.height(), subtitle.height())
@@ -303,7 +306,7 @@ class DemoTests(unittest.TestCase):
         self.module['select_range'](w.raw, start, start + 1)
         self.assertEqual(w.raw.textCursor().selectedText(), 'x')
 
-    def test_layer_colors_click_through_and_double_click(self):
+    def test_layer_colors_clickable_preview_and_double_click(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
         from ia_learning_core.view import PALETTE
@@ -313,33 +316,44 @@ class DemoTests(unittest.TestCase):
         size = s.size()
         with patch.object(w.core, 'transport') as transport:
             for n in (0, 1, 2):
-                w.select_item(n)
+                s.dismiss()
+                w.learning.hover_item(n)
                 self.assertTrue(s.preview.isVisible())
-                self.assertTrue(s.preview.windowFlags() & Qt.WindowTransparentForInput)
-                self.assertTrue(s.preview.testAttribute(Qt.WA_TransparentForMouseEvents))
+                self.assertFalse(s.preview.windowFlags() & Qt.WindowTransparentForInput)
+                self.assertFalse(s.preview.testAttribute(Qt.WA_TransparentForMouseEvents))
                 self.assertTrue(s.preview.windowFlags() & Qt.WindowDoesNotAcceptFocus)
                 rgb = PALETTE[w.items[n]['category']][:3]
                 self.assertEqual(s.preview.accent.getRgb()[:3], rgb)
-                w.select_item(n)
+                QTest.mouseClick(s.preview, Qt.LeftButton, pos=s.preview.rect().center())
                 self.assertTrue(s.preview.isHidden())
                 self.assertTrue(s.panel.isVisible())
                 self.assertFalse(s.panel.windowFlags() & Qt.WindowTransparentForInput)
                 self.assertEqual(s.panel.accent.getRgb()[:3], rgb)
                 self.assertIn('例句', s.panel.log.toPlainText())
+                self.assertNotIn('<', s.panel.title.text())
+                if n == 0:
+                    self.assertIn('部分倒装', s.panel.title.text())
+                    self.assertIn('本句规则', s.panel.log.toPlainText())
+                    self.assertIn('同类扩展', s.panel.log.toPlainText())
+                elif n == 1:
+                    self.assertEqual(s.panel.title.text(), 'call … into question')
+                    self.assertIn('核心词    question', s.panel.log.toPlainText())
                 self.assertEqual(s.size(), size)
-                self.assertTrue(s.panel.input.isHidden())
+                self.assertTrue(s.panel.input.isReadOnly())
+                self.assertTrue(s.panel.ai.isHidden())
                 self.assertFalse(s.panel.grab().isNull())
             s.dismiss()
             point = s.view.displayed_rect(s.view.rects[2][0]).center().toPoint()
             QTest.mouseClick(s.view, Qt.LeftButton, pos=point)
             self.assertEqual(s.current, 2)
-            self.assertTrue(s.preview.isVisible())
-            QTest.mouseDClick(s.view, Qt.LeftButton, pos=point)
             self.assertTrue(s.panel.isVisible())
+            self.assertFalse(s.panel.ai.isVisible())
+            QTest.mouseDClick(s.view, Qt.LeftButton, pos=point)
+            self.assertTrue(s.panel.ai.isVisible())
             QTest.mouseClick(s.view, Qt.LeftButton, pos=s.view.rect().topLeft())
             self.assertTrue(s.panel.isHidden())
             QTest.mouseDClick(s.view, Qt.LeftButton, pos=point)
-            self.assertTrue(s.panel.isVisible())
+            self.assertTrue(s.panel.ai.isVisible())
             s.close()
             self.assertTrue(s.panel.isHidden())
             transport.assert_not_called()
@@ -352,7 +366,7 @@ class DemoTests(unittest.TestCase):
         self.assertTrue(w.offline)
         with patch('ia_learning_core.explanations.available', return_value=QRect(0, 0, 1920, 1080)) as screen:
             s.move(160, 0)
-            w.select_item(2)
+            w.learning.hover_item(2)
             self.assertTrue(screen.return_value.contains(s.preview.geometry()))
             self.assertGreater(s.preview.y(), s.anchor().bottom())
             w.select_item(2)
@@ -381,11 +395,12 @@ class DemoTests(unittest.TestCase):
         w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
         w.select_item(2)
         w.select_item(2)
-        self.assertFalse(w.quick_timer.isActive())
-        self.wait_until(lambda: s.panel.input.isEnabled())
+        self.assertTrue(s.preview.isHidden())
+        self.wait_until(lambda: s.panel.send.isEnabled())
         self.assertIn('重点', s.panel.log.toPlainText())
         self.assertNotIn('**', s.panel.log.toPlainText())
         self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0][1]['stream'])
         self.assertEqual(json.loads(calls[0][1]['messages'][1]['content'])['annotation'], w.items[2]['annotation'])
         w.key.setText('next-key')
         s.panel.input.setText('再举个例子')
@@ -394,10 +409,10 @@ class DemoTests(unittest.TestCase):
         self.assertNotIn('next-key', s.panel.status.text())
         self.assertEqual(s.panel.input.text(), '再举个例子')
         s.panel.send.click()
-        self.wait_until(lambda: '回答 3' in s.panel.log.toPlainText())
+        self.wait_until(lambda: '回答 3' in s.panel.chat_log.toPlainText())
         s.panel.input.setText('翻译一下')
         s.panel.input.returnPressed.emit()
-        self.wait_until(lambda: '回答 4' in s.panel.log.toPlainText())
+        self.wait_until(lambda: '回答 4' in s.panel.chat_log.toPlainText())
         key, payload = calls[-1]
         self.assertEqual(key, 'next-key')
         self.assertNotIn(key, str(w.request_history))
@@ -406,7 +421,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(payload['messages'][-1]['content'], '翻译一下')
         s.dismiss()
         w.select_item(2, double=True)
-        self.assertIn('回答 4', s.panel.log.toPlainText())
+        self.assertIn('回答 4', s.panel.chat_log.toPlainText())
         self.assertEqual(len(calls), 4)
         w.demo()
         self.assertFalse(w.chats)
@@ -416,22 +431,155 @@ class DemoTests(unittest.TestCase):
         w, s = self.window, self.window.subtitle
         w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
         with patch.object(w.core, '_launch') as launch:
-            w.select_item(2)
-            w.request_preview()
-            quick = launch.call_args.args[1]
+            w.learning.hover_item(2)
+            launch.assert_not_called()
             w.select_item(2)
             old = launch.call_args.args[1]
             w.select_item(3, double=True)
             current = launch.call_args.args[1]
-            for kind, token, text in [('discussion', current, '当前详解'), ('discussion', old, '旧详解'),
-                                      ('explanation', quick, '迟到速览')]:
-                w.core._events.put(dict(kind=kind, token=token, success=True, data=text))
+            for token, text in [(current, '当前详解'), (old, '旧详解')]:
+                w.core._events.put(dict(kind='discussion', token=token, success=True, data=text))
             w.poll()
             self.assertEqual(s.panel.log.toPlainText(), '当前详解')
             self.assertTrue(s.preview.isHidden())
             w.select_item(2, double=True)
             self.assertEqual(s.panel.log.toPlainText(), '旧详解')
-            self.assertEqual(launch.call_count, 3)
+            self.assertEqual(launch.call_count, 2)
+
+    def test_streamed_detail_followup_retry_and_draft(self):
+        w, s = self.window, self.window.subtitle
+        w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
+        with patch.object(w.core, '_launch') as launch:
+            w.select_item(3, double=True)
+            _, token, _, payload = launch.call_args.args
+            self.assertIn(core.format_request(payload), w.detail_preview.toPlainText())
+            self.assertIn('可数', s.panel.meta.text())
+            chat = w.chats[token]
+
+            def publish(text, partial=True, success=True):
+                w.core._events.put(dict(kind='discussion', token=token, data=text, success=success, partial=partial))
+                w.poll()
+
+            publish('**读音** /əˈsʌmpʃən/')
+            self.assertEqual(s.panel.log.toPlainText(), '读音 /əˈsʌmpʃən/')
+            self.assertFalse(s.panel.send.isEnabled())
+            self.assertTrue(chat.pending)
+            self.assertFalse(chat.answer)
+            s.dismiss()
+            w.learning.hover_item(1)
+            publish('**读音** /əˈsʌmpʃən/\n\n**用法** make an assumption')
+            self.assertTrue(s.panel.isHidden())
+            self.assertEqual(s.preview.body.text(), '质疑')
+            w.select_item(3, double=True)
+            self.assertIn('make an assumption', s.panel.log.toPlainText())
+            self.assertEqual(launch.call_count, 1)
+            publish('**释义** a belief — 假设', partial=False)
+            self.assertTrue(s.panel.input.isEnabled())
+            self.assertEqual(chat.answer, '**释义** a belief — 假设')
+            s.panel.input.setText('不可数义呢？')
+            s.dismiss()
+            w.select_item(2, double=True)
+            self.assertEqual(s.panel.input.text(), '')
+            s.dismiss()
+            w.select_item(3, double=True)
+            self.assertEqual(s.panel.input.text(), '不可数义呢？')
+            s.panel.send.click()
+            publish('**用法** the assumption')
+            publish('**用法** the assumption of')
+            self.assertIn('the assumption of', s.panel.chat_log.toPlainText())
+            self.assertEqual(s.panel.chat_log.toPlainText().count('不可数义呢？'), 1)
+            self.assertFalse(chat.exchanges)
+            publish('连接中断', partial=False, success=False)
+            self.assertIn('连接中断', s.panel.status.text())
+            self.assertEqual(s.panel.input.text(), '不可数义呢？')
+            self.assertFalse(chat.exchanges)
+            s.panel.send.click()
+            self.assertNotIn('the assumption of', str(launch.call_args.args[3]['messages'][2:]))
+            publish('**用法** the assumption of responsibility', partial=False)
+            self.assertEqual(chat.exchanges, [('不可数义呢？', '**用法** the assumption of responsibility')])
+            self.assertEqual(s.panel.chat_log.toPlainText().count('the assumption'), 1)
+            self.assertIn('释义 a belief', s.panel.log.toPlainText())
+
+    def test_structured_detail_preserves_draft_and_becomes_followup_context(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        w, s = self.window, self.window.subtitle
+        w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
+        detail = self.module['DEMO_DETAILS'][2]
+        question = '这个动词可以接动名词吗？'
+        with patch.object(w.core, '_launch') as launch:
+            w.learning.hover_item(2)
+            launch.assert_not_called()
+            w.select_item(2)
+            token = launch.call_args.args[1]
+            self.assertFalse(s.panel.ai.isVisible())
+            QTest.mouseClick(s.panel.input, Qt.LeftButton)
+            self.assertTrue(s.panel.ai.isVisible())
+            self.assertFalse(s.panel.send.isEnabled())
+            s.panel.input.setText(question)
+            w.core._events.put(dict(kind='discussion', token=token, partial=True, success=True,
+                                    data={'senses': [{'role': 'context', 'zh': '珍视'}]}))
+            w.poll()
+            self.assertIn('珍视', s.panel.log.toPlainText())
+            self.assertEqual(s.panel.input.text(), question)
+            s.dismiss()
+            w.core._events.put(dict(kind='discussion', token=token, success=True, data=detail))
+            w.poll()
+            self.assertFalse(s.panel.isVisible())
+            w.select_item(2, double=True)
+            self.assertEqual(launch.call_count, 1)
+            self.assertEqual(s.panel.input.text(), question)
+            entry = s.panel.log.toPlainText()
+            for label in ('本句义', '特色义', '常用义', '搭配', '例句'):
+                self.assertIn(label, entry)
+            self.assertNotIn('"senses"', entry)
+            s.panel.send.click()
+            self.assertEqual(launch.call_count, 2)
+            messages = launch.call_args.args[3]['messages']
+            self.assertEqual(json.loads(messages[2]['content']), detail)
+            self.assertEqual(messages[-1], {'role': 'user', 'content': question})
+            self.assertIn(question, s.panel.chat_log.toPlainText())
+            self.assertEqual(s.panel.log.toPlainText(), entry)
+
+    def test_first_answer_stream_keeps_read_position_and_selection(self):
+        from PySide6.QtGui import QTextCursor
+        w, s = self.window, self.window.subtitle
+        w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
+        with patch.object(w.core, '_launch') as launch:
+            w.select_item(3, double=True)
+            token = launch.call_args.args[1]
+        s.panel.slide.setCurrentTime(s.panel.slide.duration())
+        self.app.processEvents()
+        log = s.panel.log
+        content = 'assumption\n\n' + ('**用法** make an assumption\n\n' * 50)
+        for step, partial in enumerate((True, True, False)):
+            w.core._events.put(dict(kind='discussion', token=token, success=True, partial=partial,
+                                    data=content + 'Example ' + str(step)))
+            w.poll()
+            self.app.processEvents()
+            bar = log.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 120)
+            if not step:
+                self.assertEqual(bar.value(), 0)
+                cursor = log.textCursor()
+                cursor.setPosition(0)
+                cursor.setPosition(10, QTextCursor.KeepAnchor)
+                log.setTextCursor(cursor)
+                bar.setValue(100)
+            self.assertEqual(log.textCursor().selectedText(), 'assumption')
+            self.assertEqual(bar.value(), 100)
+
+    def test_legacy_annotation_never_bills_a_separate_preview(self):
+        w, s = self.window, self.window.subtitle
+        old = baseline_logic()
+        w.apply_result(json.dumps(old['DEMO']), old['SAMPLE'], 'test')
+        with patch.object(w.core, '_launch') as launch:
+            w.learning.hover_item(2)
+            self.assertIn('未附速览', s.preview.body.text())
+            launch.assert_not_called()
+            w.select_item(2)
+            self.assertEqual(launch.call_count, 1)
+            self.assertEqual(launch.call_args.args[0], 'discussion')
 
     def publish_stream(self, count, *, drop_first=False, final=False):
         w = self.window
@@ -480,22 +628,29 @@ class DemoTests(unittest.TestCase):
         w.core.set_text(self.module['SAMPLE'])
         self.publish_stream(1)
         with patch.object(w.core, '_launch') as launch:
-            w.select_item(2)
+            w.learning.hover_item(2)
             self.publish_stream(2)
             self.assertTrue(s.preview.isVisible())
             launch.assert_not_called()
             self.publish_stream(3)
-            quick = launch.call_args.args[1]
+            self.assertEqual(s.preview.body.text(), '珍视')
+            self.assertIn('to hold something dear', w.explanation_preview.toPlainText())
+            self.assertNotIn('cherish a belief', w.explanation_preview.toPlainText())
             self.publish_stream(4, drop_first=True)
-            w.core._events.put(dict(kind='explanation', token=quick, success=True, data='速览内容'))
-            w.poll()
-            self.assertEqual(s.preview.body.text(), '速览内容')
+            self.assertEqual(s.preview.body.text(), '珍视')
             self.assertEqual(s.current, 1)
             w.select_item(4, double=True)
-            self.assertEqual(launch.call_count, 1)
+            launch.assert_not_called()
             self.publish_stream(6)
+            self.assertEqual(launch.call_count, 1)
             self.assertEqual(launch.call_args.args[0], 'discussion')
+            payload = launch.call_args.args[3]
+            data = json.loads(payload['messages'][1]['content'])
+            self.assertEqual(data['annotation']['preview']['zh'], '谦逊')
+            self.assertEqual(data['english'], self.module['SAMPLE'])
+            self.assertEqual(s.current, 5)
             self.assertTrue(s.panel.isVisible())
+            self.assertTrue(s.panel.ai.isVisible())
             s.close()
             self.publish_stream(6, final=True)
             self.assertFalse(s.isVisible())
@@ -523,7 +678,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(s.current, 2)
         s.panel.close()
         self.assertFalse(s.panel_button.isChecked())
-        w.select_item(3)
+        w.learning.hover_item(3)
         s.panel_button.click()
         self.assertEqual(s.current, 3)
         self.assertTrue(s.panel.isVisible())
@@ -604,14 +759,20 @@ class DemoTests(unittest.TestCase):
         w.submit()
         self.wait_until(lambda: not w.busy)
         self.assertEqual(len(w.items), 6)
-        w.select_item(0)
-        self.wait_until(lambda: 'Mock explanation' in w.details.text())
-        count = len(calls)
+        w.learning.hover_item(0)
+        self.assertIn('助动词或情态动词移到主语前', w.details.text())
+        self.assertEqual(len(calls), 1)
         w.subtitle.dismiss()
-        w.select_item(0)
+        w.learning.hover_item(0)
         self.app.processEvents()
-        self.assertIn('Mock explanation', w.subtitle.preview.body.text())
-        self.assertEqual(len(calls), count)
+        self.assertIn('助动词或情态动词移到主语前', w.subtitle.preview.body.text())
+        self.assertEqual(len(calls), 1)
+        w.select_item(0)
+        self.wait_until(lambda: 'Mock explanation' in w.subtitle.panel.log.toPlainText())
+        w.subtitle.dismiss()
+        w.select_item(0, double=True)
+        self.assertEqual(w.subtitle.panel.log.toPlainText(), 'Mock explanation')
+        self.assertEqual(len(calls), 2)
         def failure(key, payload):
             raise ValueError('failure test-key')
         w.core.transport = failure
@@ -644,8 +805,10 @@ class DemoTests(unittest.TestCase):
         with patch.object(core, 'load_deepseek_api_key', side_effect=AssertionError('Override must not read config')):
             w.submit()
             self.wait_until(lambda: not w.busy)
+            w.learning.hover_item(0)
+            self.assertEqual(keys, ['ui-test-key'])
             w.select_item(0)
-            self.wait_until(lambda: 'Override explanation' in w.details.text())
+            self.wait_until(lambda: 'Override explanation' in w.subtitle.panel.log.toPlainText())
         self.assertEqual(keys, ['ui-test-key', 'ui-test-key'])
 
     def test_key_startup_mask_and_no_fallback(self):
@@ -662,8 +825,10 @@ class DemoTests(unittest.TestCase):
                 self.assertFalse(w.busy)
                 self.assertIn('请在本地配置文件中填写 API Key', w.status.text())
                 w.apply_result(json.dumps(self.module['DEMO']), self.module['SAMPLE'], 'test')
+                w.learning.hover_item(0)
+                self.assertIn('助动词或情态动词移到主语前', w.details.text())
                 w.select_item(0)
-                self.assertIn('请在本地配置文件中填写 API Key', w.details.text())
+                self.assertIn('请在本地配置文件中填写 API Key', w.subtitle.panel.status.text())
                 transport.assert_not_called()
 
     def test_key_is_read_only_even_when_visible(self):

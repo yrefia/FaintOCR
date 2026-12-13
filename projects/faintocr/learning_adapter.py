@@ -63,7 +63,7 @@ class SubtitleBody(LearningWidget):
 
 class LearningAdapter(QObject):
     OFF, MANUAL, AUTO = range(3)
-    STABLE_MS = 800
+    STABLE_MS = 500
 
     def __init__(self, host, settings, translate, exclude):
         super().__init__(host)

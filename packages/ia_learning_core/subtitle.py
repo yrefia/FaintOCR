@@ -1,7 +1,9 @@
 """Embeddable subtitle interaction. No model calls or application configuration."""
 
-from PySide6.QtCore import Qt, QEvent, QPointF, Signal
-from PySide6.QtGui import QShortcut
+from time import monotonic
+
+from PySide6.QtCore import Qt, QAbstractAnimation, QEvent, QObject, QPointF, QTimer, Signal
+from PySide6.QtGui import QCursor, QShortcut
 from PySide6.QtWidgets import QWidget, QToolButton
 
 from . import core
@@ -9,19 +11,151 @@ from .explanations import DiscussionPanel, Preview
 from .view import AnnotatedTextView
 
 
+def _distance_squared(point, rect):
+    """Distance to the nearest point on the card, including its corners."""
+    dx = max(rect.left() - point.x(), 0, point.x() - rect.right())
+    dy = max(rect.top() - point.y(), 0, point.y() - rect.bottom())
+    return dx * dx + dy * dy
+
+
+class _CardPointer(QObject):
+    """Follow the pointer across the desktop gap between independent tool windows."""
+
+    def __init__(self, subtitle):
+        super().__init__(subtitle)
+        self.subtitle = subtitle
+        self.timer = QTimer(self)
+        self.timer.setInterval(32)
+        self.timer.timeout.connect(self.check)
+        subtitle.preview.installEventFilter(self)
+        subtitle.panel.installEventFilter(self)
+
+    def eventFilter(self, card, event):
+        if event.type() == QEvent.Show:
+            # Each level has a new starting point, including a click on the preview.
+            self.card = card
+            self.previous = QCursor.pos()
+            self.entered = False
+            self.deadline = None
+            self.timer.start()
+        elif event.type() == QEvent.Hide:
+            self.timer.stop()
+        return False
+
+    def over_trigger(self, point):
+        if self.subtitle.current is None:
+            # The empty panel invites a click on any annotation in the subtitle.
+            return self.subtitle.window().frameGeometry().contains(point)
+        button = self.subtitle.panel_button
+        if button.isVisible() and button.rect().contains(button.mapFromGlobal(point)):
+            return True
+        view, number = self.subtitle.view, self.subtitle.current
+        local = view.mapFromGlobal(point)
+        if view.pointer == point and view.target_at(local) not in (None, number):
+            # The word inside a phrase is a separate destination if we stop on it.
+            return False
+        # A wrapped or discontinuous annotation can have several clickable fragments.
+        return view.text_area().contains(local) and any(
+            view.displayed_rect(rect).contains(local) for rect in view.rects[number]
+        )
+
+    def over_another_mark(self, point):
+        view = self.subtitle.view
+        return view.pointer == point and view.hovered not in (None, self.subtitle.current)
+
+    def dismiss_at(self, point):
+        another_mark = self.over_another_mark(point)
+        self.subtitle.dismiss()
+        if another_mark:
+            self.subtitle.request_hover()
+
+    def crossing_to_preview(self, point):
+        # On nested annotations, the top edge can belong to grammar and the
+        # underline to a phrase. Keep a vertical path to the original preview.
+        delta = point - self.previous
+        target = self.card.geometry()
+        return abs(delta.y()) >= abs(delta.x()) and _distance_squared(point, target) < _distance_squared(
+            self.previous, target
+        )
+
+    def check(self):
+        point, previous = QCursor.pos(), self.previous
+        self.previous = point
+        if point == previous and self.deadline is None:
+            # Relayouts and slide animations are not pointer exits.
+            return
+        target = self.card.geometry()
+        if self.card is self.subtitle.panel and self.card.slide.state() == QAbstractAnimation.Running:
+            target = self.card.slide.endValue()
+        if target.contains(point):
+            self.entered = True
+            self.deadline = None
+        elif self.entered:
+            self.dismiss_at(point)
+        elif self.over_trigger(point):
+            self.deadline = None
+        else:
+            now = monotonic()
+            # Renew the crossing grace only while making progress. Small sideways
+            # corrections are fine, but turning away or stopping closes the card.
+            if _distance_squared(point, target) < _distance_squared(previous, target):
+                over_mark = self.card is self.subtitle.preview and self.over_another_mark(point)
+                self.deadline = now + (0.12 if over_mark else 0.32)
+            elif point != previous:
+                limit = now + 0.12
+                if self.deadline is None or self.deadline > limit:
+                    self.deadline = limit
+            if now >= self.deadline:
+                self.dismiss_at(point)
+
+
 class SubtitleView(AnnotatedTextView):
-    """Remember the clicked fragment of wrapped or discontinuous annotations."""
+    """Remember pointer motion separately from focus changes caused by relayout."""
 
     scrolled = Signal()
+    pointer_moved = Signal()
     double_clicked = Signal(int)
     fragment = 0
+    pointer = None
+    last_position = None
+
+    def showEvent(self, event):
+        self.pointer = None
+        self.last_position = QCursor.pos()
+        super().showEvent(event)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if not self._blank_pressed:
+            self.track_pointer(event)
+
+    def leaveEvent(self, event):
+        self.pointer = None
+        self.last_position = QCursor.pos()
+        super().leaveEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() or self._blank_pressed:
+            self.pointer = None
+            super().mouseMoveEvent(event)
+        else:
+            self.track_pointer(event)
+
+    def track_pointer(self, event):
+        point = event.globalPosition().toPoint()
+        if self.last_position == point:
+            return
+        self.pointer = self.last_position = point
+        self.focus(self.target_at(event.position()))
+        self.pointer_moved.emit()
+
+    def fragment_at(self, number, point):
+        return next(i for i, r in enumerate(self.rects[number]) if self.displayed_rect(r).contains(point))
 
     def mousePressEvent(self, event):
         number = self.target_at(event.position())
         if number is not None:
-            self.fragment = next(
-                i for i, r in enumerate(self.rects[number]) if self.displayed_rect(r).contains(event.position())
-            )
+            self.fragment = self.fragment_at(number, event.position())
             if event.button() == Qt.LeftButton:
                 if event.type() == QEvent.MouseButtonDblClick:
                     self.double_clicked.emit(number)
@@ -43,6 +177,7 @@ class LearningWidget(QWidget):
     """Interactive English text, optional surrounding subtitle and anchored cards."""
 
     selected = Signal(int, bool)
+    preview_requested = Signal(int)
     dismissed = Signal()
     visibility_changed = Signal(bool)
 
@@ -64,7 +199,7 @@ class LearningWidget(QWidget):
         self.panel_button = QToolButton(self)
         self.panel_button.setCheckable(True)
         self.panel_button.setText('详解')
-        self.panel_button.setToolTip('打开或收起语境详解')
+        self.panel_button.setToolTip('打开或收起详解与追问')
         self.panel_button.setCursor(Qt.PointingHandCursor)
         self.panel_button.setStyleSheet("""
             QToolButton {color:#dbdbef; background:#333647; border:1px solid #515468;
@@ -74,7 +209,9 @@ class LearningWidget(QWidget):
             QToolButton:checked {background:#cecce9;color:#141621;}
         """)
         self.panel_button.clicked.connect(self.toggle_panel)
+        self._card_pointer = _CardPointer(self)
         self.view.scrolled.connect(self.reposition)
+        self.view.pointer_moved.connect(self.request_hover)
         self.view.annotation_clicked.connect(lambda number: self.selected.emit(number, False))
         self.view.double_clicked.connect(lambda number: self.selected.emit(number, True))
         self.view.blank_pressed.connect(self.start_drag)
@@ -96,6 +233,27 @@ class LearningWidget(QWidget):
         if event.type() == QEvent.ActivationChange and self.isActiveWindow() and hasattr(self, 'panel'):
             self.panel.keep_above()
 
+    def request_hover(self):
+        # Moving to a detail panel can cross unrelated words. Let the card timer
+        # decide whether the pointer actually stopped on another annotation.
+        view = self.view
+        if not view.isVisible() or self.panel.isVisible() or self.waiting_detail or view.pointer is None:
+            return
+        point = view.mapFromGlobal(view.pointer)
+        number = view.target_at(point)
+        if number is None:
+            return
+        fragment = view.fragment_at(number, point)
+        if self.current == number and self.preview.isVisible():
+            if view.fragment != fragment:
+                view.fragment = fragment
+                self.reposition()
+            return
+        if self.preview.isVisible() and self._card_pointer.crossing_to_preview(view.pointer):
+            return
+        view.fragment = fragment
+        self.preview_requested.emit(number)
+
     def toggle_panel(self, checked):
         if not checked:
             self.dismiss()
@@ -111,13 +269,16 @@ class LearningWidget(QWidget):
                 None,
             )
         if number is not None:
-            self.selected.emit(number, True)
+            self.selected.emit(number, False)
             self.panel_button.setChecked(self.panel.isVisible())
         else:
             self.panel.show_empty()
 
     def set_content(self, source, items, enabled=None):
         # Remap before geometry changes can synchronously trigger resize/move events.
+        previous_items = self.items
+        if source != self.source:
+            self.view.pointer = None
         previous_anchor = self.anchor()
         old = self.items[self.current] if self.current is not None else None
         if old is not None:
@@ -143,6 +304,15 @@ class LearningWidget(QWidget):
         # A metadata-only snapshot must not interrupt the panel's opening animation.
         if previous_anchor != self.anchor():
             self.reposition()
+        # A real hover can predate the first streamed range. Do not reopen on
+        # metadata-only updates, layer toggles, or a render after pressing Esc.
+        if self.current is None and self.view.pointer is not None and self.view.pointer == QCursor.pos():
+            number = self.view.target_at(self.view.mapFromGlobal(self.view.pointer))
+            if number is not None:
+                key = core.annotation_key(items[number])
+                if not any(core.annotation_key(item) == key for item in previous_items):
+                    self.view.focus(number)
+                    self.request_hover()
         self.update()
 
     def fit_content(self):
@@ -181,6 +351,7 @@ class LearningWidget(QWidget):
 
     def moveEvent(self, event):
         super().moveEvent(event)
+        self.view.last_position = QCursor.pos()
         self.reposition()
 
     def closeEvent(self, event):

@@ -73,12 +73,21 @@ def check_learning(ui, app, image, recognized, finished):
     def transport(key, payload):
         request = json.loads(payload['messages'][1]['content'])
         calls.append(request)
+        assert payload['stream']
         if 'annotation' in request:
-            content = {'explanation': '珍惜这一刻。'}
+            content = {'senses': [{
+                'role': 'context', 'ipa': '/ˈtʃɛrɪʃ/', 'pos': 'v. [T]',
+                'en': 'to value deeply', 'zh': '珍视',
+                'phrases': [{'en': 'cherish a moment', 'zh': '珍惜某个时刻'}],
+                'examples': [{'en': 'I cherish these moments.', 'zh': '我珍惜这些时刻。'},
+                             {'en': 'I cherish our friendship.', 'zh': '我珍视我们的友谊。'}],
+            }]}
         else:
             content = {'sentences': [{
                 'source': english, 'annotated': 'We <#W1>cherish</#W1> this moment.',
-                'annotations': [{'id': 'W1', 'category': 'Beyond Top 2000', 'canonical': 'cherish'}],
+                'annotations': [{'id': 'W1', 'category': 'Beyond Top 2000', 'canonical': 'cherish',
+                                 'preview': {'ipa': '/ˈtʃɛrɪʃ/', 'pos': 'v. [T]', 'zh': '珍视',
+                                             'en': 'to value deeply'}}],
             }]}
         return json.dumps({'choices': [{'message': {'content': json.dumps(content)}, 'finish_reason': 'stop'}]})
 
@@ -118,17 +127,25 @@ def check_learning(ui, app, image, recognized, finished):
     assert widget.view.source == ui.subtitle.subtitle_text
     assert calls == [{'english': english}]
     point = widget.view.displayed_rect(widget.view.rects[0][0]).center().toPoint()
+    adapter.controller.hover_item(0)
+    assert widget.preview.isVisible() and widget.preview.body.text() == '珍视'
+    assert len(calls) == 1
+    QTest.mouseClick(widget.view, Qt.LeftButton, pos=point)
+    wait_for(lambda: widget.panel.isVisible() and widget.panel.send.isEnabled())
+    assert widget.panel.input.isVisible() and widget.panel.ai.isHidden()
     QTest.mouseDClick(widget.view, Qt.LeftButton, pos=point)
-    wait_for(lambda: widget.panel.isVisible() and widget.panel.input.isEnabled())
-    assert widget.panel.log.toPlainText() == '珍惜这一刻。'
+    assert widget.panel.ai.isVisible()
+    assert '我珍惜这些时刻。' in widget.panel.log.toPlainText()
+    assert 'cherish a moment' in widget.panel.log.toPlainText()
     assert len(calls) == 2 and calls[-1]['english'] == english
+    assert calls[-1]['annotation']['preview']['en'] == 'to value deeply'
     assert not widget.panel.grab().isNull()
     for mode in ('ocr', 'off', 'always'):
         ui.settings.capture_mode.setCurrentIndex(ui.settings.capture_mode.findData(mode))
         check_subtitle_surface(0x11 if mode == 'always' else 0)
     ui.settings.learning_mode.setCurrentIndex(0)
     assert widget.panel.isHidden() and ui.subtitle.subtitle_text.endswith(english)
-    print('PASS: threaded OCR -> dictionary -> English annotation -> detail (mock DeepSeek)')
+    print('PASS: threaded OCR -> dictionary -> English annotation + preview -> detail (mock DeepSeek)')
 
 
 def main():

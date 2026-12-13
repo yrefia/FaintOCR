@@ -19,14 +19,14 @@ from ia_learning_core.core import (
     CATEGORIES,
     AnnotationError,
     compose_annotation_payload,
-    compose_explanation_payload,
+    compose_discussion_payload,
     format_request,
 )
 
 # runpy 与测试不会把入口所在目录加入 sys.path，显式加入 Demo 模块目录。
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from demo_data import SAMPLE, DEMO, DEMO_EXPLANATIONS, DEMO_EXAMPLES
+from demo_data import SAMPLE, DEMO, DEMO_DETAILS
 from ia_learning_core.explanations import SHELL
 from prompt_editor import PromptEditor, confirm_discard
 from diagnostics import highlight_ranges, select_range
@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 )
 
 DEMO_TITLE = f'FaintOCR Demo {application_version()}'.strip()
+LEARNING_HINT = '悬停速览，单击详解，双击标注或点击详解底部输入框展开 AI 追问。点击列表定位 JSON。'
 
 
 class SubtitleWindow(LearningWidget):
@@ -121,24 +122,22 @@ class AnnotationWindow(QWidget):
         splitter = QSplitter()
         self.annotation_library = PromptEditor(prompt_path('annotation.txt'))
         self.prompt = self.annotation_library.editor
-        self.prompt.setPlaceholderText('第一层：中文标注提示词')
-        self.explanation_library = PromptEditor(prompt_path('explanation.txt'))
-        self.explanation_prompt = self.explanation_library.editor
+        self.prompt.setPlaceholderText('标注与速览提示词')
         self.detail_library = PromptEditor(prompt_path('detail.txt'))
         self.detail_prompt = self.detail_library.editor
         self.followup_library = PromptEditor(prompt_path('followup.txt'))
         self.followup_prompt = self.followup_library.editor
-        self.libraries = (self.annotation_library, self.explanation_library, self.detail_library, self.followup_library)
+        self.libraries = (self.annotation_library, self.detail_library, self.followup_library)
         prompt_tabs = QTabWidget()
-        for library, label in zip(self.libraries, ('标注', '速览', '详解', '追问')):
+        for library, label in zip(self.libraries, ('标注与速览', '详解', '追问')):
             prompt_tabs.addTab(library, label)
         requests = QTabWidget()
         self.annotation_preview = QPlainTextEdit()
         self.annotation_preview.setReadOnly(True)
-        requests.addTab(self.annotation_preview, '第一层待发')
+        requests.addTab(self.annotation_preview, '标注待发')
         explanation_page = QWidget()
         explanation_box = QVBoxLayout(explanation_page)
-        explanation_box.addWidget(QLabel('选择条目预览速览或详解。追问含对话上下文，见发送快照。'))
+        explanation_box.addWidget(QLabel('选择条目查看随标注返回的速览和详解请求。追问见发送快照。'))
         self.preview_item = QComboBox()
         self.preview_item.addItem('未选择标注', None)
         explanation_box.addWidget(self.preview_item)
@@ -147,10 +146,10 @@ class AnnotationWindow(QWidget):
         self.detail_preview = QPlainTextEdit()
         self.detail_preview.setReadOnly(True)
         preview_tabs = QTabWidget()
-        preview_tabs.addTab(self.explanation_preview, '速览')
-        preview_tabs.addTab(self.detail_preview, '详解')
+        preview_tabs.addTab(self.explanation_preview, '本地速览')
+        preview_tabs.addTab(self.detail_preview, '详解待发')
         explanation_box.addWidget(preview_tabs)
-        requests.addTab(explanation_page, '解释待发')
+        requests.addTab(explanation_page, '速览与详解')
         history_page = QWidget()
         history_box = QVBoxLayout(history_page)
         history_box.addWidget(QLabel('实际提交给请求线程的快照，不代表请求成功；缓存/离线演示不会新增。'))
@@ -184,7 +183,7 @@ class AnnotationWindow(QWidget):
         self.tree.setColumnWidth(1, 180)
         self.tree.itemClicked.connect(lambda entry, _: self.highlight_item_json(entry.data(0, Qt.UserRole)))
         side.addWidget(self.tree)
-        self.details = QLabel('单击标注速览，再点同一项或双击进入详解与追问。点击列表定位 JSON。')
+        self.details = QLabel(LEARNING_HINT)
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
         side.addWidget(self.details)
@@ -206,7 +205,7 @@ class AnnotationWindow(QWidget):
         splitter.addWidget(panel)
         splitter.setSizes([420, 700])
         root.addWidget(splitter)
-        self.status = QLabel('先标注，点击后按需解释；同一文本内缓存解释。密钥只读，请在本地配置文件中修改。')
+        self.status = QLabel('速览随标注返回，详解与追问按需流式生成。密钥只读，请在本地配置文件中修改。')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)
         root.addWidget(self.status)
@@ -228,7 +227,7 @@ class AnnotationWindow(QWidget):
         self.preview_timer.setSingleShot(True)
         self.preview_timer.setInterval(80)
         self.preview_timer.timeout.connect(self.refresh_request_previews)
-        for editor in (self.prompt, self.explanation_prompt, self.detail_prompt, self.english):
+        for editor in (self.prompt, self.detail_prompt, self.english):
             editor.textChanged.connect(lambda: self.preview_timer.start())
         self.model.currentTextChanged.connect(lambda *_: self.preview_timer.start())
         self.preview_item.currentIndexChanged.connect(lambda *_: self.refresh_request_previews())
@@ -242,18 +241,14 @@ class AnnotationWindow(QWidget):
         self.annotation_preview.setPlainText('待发送预览（未通过输入校验时不会发送）。\n\n' + format_request(first))
         number = self.preview_item.currentData()
         item = self.items[number] if number is not None and number < len(self.items) else None
-        second = compose_explanation_payload(
-            self.source, item, self.explanation_prompt.toPlainText(), self.model.currentText()
-        )
+        preview = core.preview_text(item) if item else ''
+        self.explanation_preview.setPlainText(preview or ('此条标注尚无速览。' if item else '请选择标注。'))
         note = (
             '仅预览；命中缓存或离线演示时不会发送。' if item else '未选标注，annotation 为占位 null；此状态不会发送。'
         )
-        self.explanation_preview.setPlainText(note + '\n\n' + format_request(second))
-
-        detail = compose_explanation_payload(
+        detail = compose_discussion_payload(
             self.source, item, self.detail_prompt.toPlainText(), self.model.currentText()
         )
-        detail['max_tokens'] = core.DISCUSSION_MAX_TOKENS
         self.detail_preview.setPlainText(note + '\n\n' + format_request(detail))
 
     def record_request(self, layer, payload):
@@ -294,7 +289,7 @@ class AnnotationWindow(QWidget):
                 if number == current:
                     self.tree.setCurrentItem(entry)
         if current is None:
-            self.details.setText('单击标注速览，再点同一项或双击进入详解与追问。点击列表定位 JSON。')
+            self.details.setText(LEARNING_HINT)
         self.preview_item.blockSignals(True)
         self.preview_item.clear()
         self.preview_item.addItem('未选择标注', None)
@@ -324,24 +319,15 @@ class AnnotationWindow(QWidget):
         return self.learning.offline
 
     @property
-    def quick_timer(self):
-        return self.learning.quick_timer
-
-    @property
     def chats(self):
         return self.learning.chats
-
-    def request_preview(self):
-        self.learning.request_preview()
 
     def ask(self, question):
         self.learning.ask(question)
 
     @staticmethod
-    def local_answer(number, detail):
-        if detail:
-            return f'**本句用法**\n\n{DEMO_EXPLANATIONS[number]}\n\n**例句**\n\n{DEMO_EXAMPLES[number]}'
-        return DEMO_EXPLANATIONS[number]
+    def local_answer(number):
+        return DEMO_DETAILS[number]
 
     def demo(self):
         if self.busy:
