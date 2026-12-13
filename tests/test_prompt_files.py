@@ -77,6 +77,28 @@ class PromptFileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prompt_path('../annotation.txt')
 
+    def test_installed_upgrade_syncs_untouched_defaults_only(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {PROMPT_DIR_ENV: ''}):
+            root = Path(folder)
+            shipped, user = root / 'package', root / 'user'
+            shipped.mkdir()
+            user.mkdir()
+            with patch.multiple('ia_learning_core', PROMPT_ROOT=shipped, USER_PROMPT_ROOT=user,
+                                is_source_checkout=lambda: False):
+                for name in ('annotation.txt', 'detail.txt', 'followup.txt'):
+                    (shipped / name).write_text('default v1', encoding='utf-8')
+                edited = prompt_path('detail.txt')
+                self.assertEqual(edited.parent, user)
+                PromptFile(edited).save('my changes', previous='default v1')
+                legacy = user / 'followup.txt'
+                legacy.write_text('untracked local file', encoding='utf-8')
+                self.assertEqual(PromptFile(prompt_path('annotation.txt')).read(), 'default v1')
+                for name in ('annotation.txt', 'detail.txt', 'followup.txt'):
+                    (shipped / name).write_text('default v2', encoding='utf-8')
+                self.assertEqual(PromptFile(prompt_path('annotation.txt')).read(), 'default v2')
+                self.assertEqual(PromptFile(prompt_path('detail.txt')).read(), 'my changes')
+                self.assertEqual(PromptFile(prompt_path('followup.txt')).read(), 'untracked local file')
+
     def test_source_checkout_keeps_versioned_prompt_files(self):
         with patch.dict(os.environ, {PROMPT_DIR_ENV: ''}):
             self.assertEqual(prompt_path('annotation.txt'), PROMPT_ROOT / 'annotation.txt')

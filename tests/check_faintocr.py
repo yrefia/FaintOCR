@@ -6,12 +6,69 @@ OCR models remain managed by RapidOCR and may download on first use.
 """
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 from unittest.mock import patch
+
+
+def check_learning(ui, app, image, recognized, finished):
+    """Real OCR + matcher + Qt, with a deterministic local model stand-in."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 30
+        while not predicate() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+        assert predicate(), 'Learning integration timed out'
+
+    english = 'We cherish this moment.'
+    calls = []
+
+    def transport(key, payload):
+        request = json.loads(payload['messages'][1]['content'])
+        calls.append(request)
+        if 'annotation' in request:
+            content = {'explanation': '珍惜这一刻。'}
+        else:
+            content = {'sentences': [{
+                'source': english, 'annotated': 'We <#W1>cherish</#W1> this moment.',
+                'annotations': [{'id': 'W1', 'category': 'Beyond Top 2000', 'canonical': 'cherish'}],
+            }]}
+        return json.dumps({'choices': [{'message': {'content': json.dumps(content)}, 'finish_reason': 'stop'}]})
+
+    ui.controller.match_mode = 1
+    matcher = ui.controller.text_matcher
+    matcher.set_data({recognized: [english]}, [matcher._normalize_ocr(recognized)], 'Genshin Impact', 'CHS', 'EN')
+    ui.settings.learning_key.setText('integration-test-key')
+    ui.settings.learning_mode.setCurrentIndex(1)
+    adapter = ui.learning
+    adapter.controller.core.transport = transport
+    finished.clear()
+    assert ui.controller.request_ocr_image(image)
+    wait_for(lambda: bool(finished))
+    assert finished[0][0] and adapter.current.matched and adapter.current.english == english
+    assert not calls
+    adapter.study_button.click()
+    wait_for(lambda: adapter.state != 'pending')
+    widget = adapter.widget
+    assert adapter.state == 'ready' and len(widget.items) == 1, adapter.status()
+    assert widget.view.source == ui.subtitle.subtitle_text
+    assert calls == [{'english': english}]
+    point = widget.view.displayed_rect(widget.view.rects[0][0]).center().toPoint()
+    QTest.mouseDClick(widget.view, Qt.LeftButton, pos=point)
+    wait_for(lambda: widget.panel.isVisible() and widget.panel.input.isEnabled())
+    assert widget.panel.log.toPlainText() == '珍惜这一刻。'
+    assert len(calls) == 2 and calls[-1]['english'] == english
+    assert not widget.panel.grab().isNull()
+    ui.settings.learning_mode.setCurrentIndex(0)
+    assert widget.panel.isHidden() and ui.subtitle.subtitle_text.endswith(english)
+    print('PASS: threaded OCR -> dictionary -> English annotation -> detail (mock DeepSeek)')
 
 
 def main():
@@ -80,6 +137,8 @@ def main():
                     output = ui.write_subtitle_to_file(text)
                     assert output and 'RapidOCR' in Path(output).read_text(encoding='utf-8')
                     print('PASS: threaded OCR -> subtitle -> UTF-8 export')
+                    with patch('urllib.request.urlopen', side_effect=AssertionError('Unexpected model request')):
+                        check_learning(ui, app, bgr, text, finished)
                     if args.capture:
                         with module.mss.MSS() as capture:
                             screen = capture.monitors[1]
@@ -94,7 +153,7 @@ def main():
                 app.processEvents()
                 module.logger.complete()
                 module.logger.remove()
-            assert Path(module.Config.USER_CONFIG_FILE).is_file()
+            assert 'integration-test-key' not in Path(module.Config.USER_CONFIG_FILE).read_text(encoding='utf-8')
             print('PASS: settings save and shutdown')
     finally:
         sys.excepthook = original_hook

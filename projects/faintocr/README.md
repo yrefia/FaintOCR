@@ -1,12 +1,33 @@
 # FaintOCR
 
-FaintOCR 主应用，入口为 `main.py`，源码来源为原 `4.2.2.py`。已适配工作区 Python 3.14.10、RapidOCR 3.10.0、PySide6 6.12.0。网络、截图、剪贴板及下游文本过滤逻辑保持原有行为。
+`main.py` 负责游戏截图、RapidOCR 识别、游戏文本匹配、字幕显示和输出。`learning_adapter.py` 将英语学习功能接入原字幕窗口。应用版本随仓库 `VERSION` 更新。
+
+## 英语学习
+
+1. 在「设置 → D 游戏、语言与匹配」中选择语言。游戏显示英语时，选择英语为原文语言，可直接学习识别结果。中文或日语游戏需要将目标语言设为英语，启用匹配并准备词库。
+2. 在「设置 → F 英语学习」选择 DeepSeek 模型、标注图层和学习模式。API Key 输入框用密码方式显示，内容仅本次运行有效。留空使用[本地配置](../../README.md#deepseek-api-key)。模式、模型和图层会保存到 `runtime/config/settings.json`。
+3. 打开字幕窗并运行 OCR。学习模式与 OCR 运行方式相互独立。单击标注显示速览，再次单击同一项或双击打开详解。输入追问后按 Enter 发送。点击空白处或按 Esc 收起解释，点击「详解」可重新打开。
+
+| 学习模式 | 行为 |
+| --- | --- |
+| 关闭（默认） | 沿用普通字幕。无学习按钮，不读取密钥或发送学习请求。 |
+| 手动学习 | 获取英文后点击字幕窗左下角「学习」，对该句发起标注。 |
+| 自动学习 | 字幕窗可见且英文连续 800 毫秒未变时标注。重复帧不会重置等待时间。 |
+
+学习会将所选英文、相关标注、提示词及追问上下文发送给 DeepSeek，可能产生费用。截图留在本机。游戏译文仍来自游戏词库。无英文时只显示普通字幕。正式版没有英文输入区、提示词编辑器或离线演示，它们保留在 [Demo](../faintocr-demo/README.md)。
+
+- 暖金粗体、青蓝下划线、紫色背景分别表示单词、词块和句法。文字过长时可用滚轮浏览。标注可逐步显示，属性到达后才请求解释。
+- 查看速览或详解时，新字幕仅保留最新一条供学习。关闭解释或点击「跟随」返回最新字幕。手动标注未完成就换句时，也可保留所点的原句读完再切换。
+- 手动复制和保存针对当前显示的纯文本。自动复制和保存始终按原 OCR 输出条件处理新结果，包含原有的匹配去重逻辑，不写入标记或 AI 解释。
+- 自动标注保留一个执行中的请求和一个可被替换的候选。切换文本后，旧结果不会覆盖新句。隐藏字幕窗会暂停自动触发，已经发出的请求可能计费。失败或结果不完整时可点「重试」。
+- 当前进程在内存中按英文、标注提示词和模型缓存最近 64 条完整且无解析提醒的标注。解释与对话按当前文档管理，退出后不保留。
 
 ## 目录结构
 
 ```text
 faintocr/
 ├── main.py
+├── learning_adapter.py
 ├── README.md
 ├── assets/
 │   └── logo.ico                  # 只读、随 Git 和应用一起分发
@@ -45,6 +66,7 @@ faintocr/
 
 打包时需要：
 
+- 收集同版本的 `ia_learning_core` 包、包元数据和四套默认提示词。PyInstaller 可用 `--copy-metadata ia-learning-core --collect-data ia_learning_core`。不要分发个人提示词目录或 API Key。
 - 将本项目 `assets/` 收集到包内的 `assets/`，不能只设置 exe 图标而漏掉运行时 `logo.ico`。
 - 收集 `rapidocr` 的配置、默认模型配置及引擎需要的数据，保留包内相对布局。使用 PyInstaller 时可在 spec 的 `datas` 中加入 `collect_data_files("rapidocr")`，并加入 `(项目 assets 目录, "assets")`。
 - 不打包 `runtime/`、本机配置、日志、导出文件或根目录 `deepseek_api_key.json`。
@@ -90,8 +112,7 @@ faintocr/
 | GUI | 鼠标、控件、区域选择输入和浮窗输出 | 未改 |
 | Windows 窗口接口 | AppUserModelID、窗口样式、截图排除 | 未改 |
 | 启动上下文 | argv、frozen、_MEIPASS、LOCALAPPDATA | 分离资源与可写数据，不依赖 CWD |
-
-主程序没有 DeepSeek/API Key I/O，也没有调用 `ia_learning_core`。没有数据库、监听端口、子进程或文件选择对话框接口。
+| 英语学习 | `ia_learning_core`、四套提示词、DeepSeek HTTPS 接口 | 仅启用学习时按需读取和发送，不将密钥写入设置 |
 
 ## 本次兼容性核查与修复
 
@@ -112,20 +133,14 @@ faintocr/
 
 ## 运行与检查
 
-无需切换目录即可运行：
+从仓库根目录运行主程序和回归测试。
 
 ```powershell
-& "D:\IA\IA-Python-Workspace\.venv\Scripts\python.exe" "D:\IA\IA-Python-Workspace\projects\faintocr\main.py"
-```
-
-从仓库根目录执行回归测试：
-
-```powershell
-$env:FAINTOCR_REFERENCE_PATH = 'D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py'
+.venv\Scripts\python.exe projects/faintocr/main.py
 .venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-27 项检查通过。快速测试不执行模型推理；其中保留的 I/O 测试使用 AST 提取，新增兼容性测试直接导入真实 FaintOCR 主模块。
+测试使用模拟响应，验证中英多行定位、学习模式、窗口交互、缓存和状态隔离，无需真实 API Key。
 
 显式运行模型与主程序集成检查：
 
@@ -135,6 +150,6 @@ $env:FAINTOCR_REFERENCE_PATH = 'D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py'
 .venv\Scripts\python.exe -B tests/check_faintocr.py --native --capture
 ```
 
-集成检查实测通过：两个引擎识别生成的中英文图片；图像经后台线程 OCR → 字幕显示 → UTF-8 导出；原生窗口绘制；配置保存和退出。检查使用临时配置，不覆盖真实用户数据。正常运行会按项目目录约定生成 runtime 文件。
+集成检查实测通过：两个引擎识别生成的中英文图片；后台线程完成 OCR、字幕显示和 UTF-8 导出。脚本还用临时词库完成匹配，并用模拟 DeepSeek 响应检查英文标注和双击详解。检查使用临时配置，不覆盖真实用户数据。正常运行会按项目目录约定生成 runtime 文件。
 
-验证边界：未进行真实游戏连续运行、各种 DPI/多显示器组合、GitLab 在线词库下载和打包 exe 的端到端验证；真实 API 密钥及 Demo 不受此次适配影响。原生窗口截图排除设置调用未报错，但未专门验证不同录屏软件中的排除效果。
+验证边界：未进行真实游戏连续运行、各种 DPI/多显示器组合、GitLab 在线词库下载和打包 exe 的端到端验证；未使用真实 DeepSeek 服务测试。原生窗口截图排除设置调用未报错，但未专门验证不同录屏软件中的排除效果。

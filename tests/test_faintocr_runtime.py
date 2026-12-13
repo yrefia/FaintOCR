@@ -33,7 +33,7 @@ def load_io(source_file, *, frozen=False, executable=None, bundle=None):
     system = types.SimpleNamespace(frozen=frozen, executable=str(executable or source_file))
     if bundle is not None:
         system._MEIPASS = str(bundle)
-    namespace = {'__file__': str(source_file), 'sys': system, 'os': os, 'Path': Path,
+    namespace = {'MODELS': ('deepseek-flash', 'deepseek-v4-pro'), '__file__': str(source_file), 'sys': system, 'os': os, 'Path': Path,
                  'datetime': datetime, 'tempfile': tempfile, 'threading': threading,
                  'time': time, 're': re, 'gc': gc,
                  'orjson': types.SimpleNamespace(loads=json.loads, OPT_INDENT_2=2,

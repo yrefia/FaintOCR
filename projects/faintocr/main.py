@@ -1,5 +1,6 @@
 """Windows OCR application for the workspace Python and RapidOCR 3.x environment."""
 import gc
+import importlib.util
 import math
 import re
 import sys
@@ -39,7 +40,6 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
     QCursor,
 )
 from PySide6.QtWidgets import QApplication, QWidget
@@ -49,6 +49,15 @@ import numpy as np
 from rapidfuzz import process, fuzz
 import requests
 from loguru import logger  # <--- [新增]
+
+if importlib.util.find_spec('ia_learning_core') is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'packages'))
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ia_learning_core import application_version
+from ia_learning_core.settings import MODELS
+from learning_adapter import LearningAdapter, SubtitleResult
 
 # import onnxruntime as ort
 # print("当前可用的加速提供者:", ort.get_available_providers())
@@ -157,8 +166,10 @@ def setup_logging():
             format="<green>{time:HH:mm:ss}</green> | <level>{message}</level>"
         )
     # 4. 文件输出 (详细记录 DEBUG，按天切割，保留3天，异步写入)
+    # Loguru formats the entire path. Treat braces in a user or temporary directory literally.
+    log_pattern = log_dir.replace("{", "{{").replace("}", "}}")
     logger.add(
-        os.path.join(log_dir, "runtime_{time:YYYY-MM-DD}.log"),
+        os.path.join(log_pattern, "runtime_{time:YYYY-MM-DD}.log"),
         retention="3 days",   # 只保留3天
         level="TRACE",
         encoding="utf-8",
@@ -252,14 +263,38 @@ class I18n:
             "status_ocr_error": "OCR执行出错: {0}",
             "err_cancelled": "操作已取消",
             "ui_settings_title": "FaintOCR 设置",
-            "ui_settings_hint": "识别流程、匹配与输出参数",
-            "ui_status_connected": "FaintOCR 4.2.2 已连接 OCR 控制器",
+            "ui_settings_hint": "识别、匹配、输出与英语学习",
+            "ui_status_connected": "FaintOCR {version} 已连接 OCR 控制器",
             "ui_section_basic": "基础设置",
             "ui_reset_defaults": "恢复默认设置",
             "ui_section_ocr": "OCR 运行",
             "ui_section_region": "识别区域",
             "ui_section_match": "游戏、语言与匹配",
             "ui_section_output": "输出设置",
+            "ui_section_learning": "英语学习",
+            "learn_mode": "学习模式",
+            "learn_off": "关闭",
+            "learn_manual_mode": "手动学习",
+            "learn_auto_mode": "自动学习",
+            "learn_model": "DeepSeek 模型",
+            "learn_key": "API Key（仅本次运行，留空使用本地配置）",
+            "learn_word": "单词",
+            "learn_phrase": "表达与词块",
+            "learn_grammar": "句法结构",
+            "learn_hint": "手动模式点击字幕窗的「学习」。自动模式在英文稳定后发送。英文字幕和追问会提交给 DeepSeek，可能产生费用。单击标注速览，双击详解。",
+            "learn_start": "学习",
+            "learn_detail": "详解",
+            "learn_detail_hint": "打开或收起语境详解",
+            "learn_follow": "跟随",
+            "learn_retry": "重试",
+            "learn_paused": "正在阅读 · 已有新字幕，点击「跟随」切换",
+            "learn_waiting": "等待英文字幕 · 请选择英文原文或匹配英文译文",
+            "learn_manual": "手动学习 · 点击「学习」标注英文",
+            "learn_stable": "自动学习 · 等待字幕稳定",
+            "learn_pending": "正在标注 · 已识别 {} 项",
+            "learn_partial": "标注不完整 · 已保留 {} 项，可重试",
+            "learn_ready": "已标注 {} 项 · 单击速览，双击详解",
+            "learn_missing_key": "请在设置的「英语学习」中填写 API Key，或检查本地密钥配置。",
             "ui_interface_language": "界面语言",
             "ui_subtitle_font_size": "字幕字号",
             "ui_manual": "手动",
@@ -367,7 +402,7 @@ class I18n:
             "log_capture_exclusion_error": "[{0}] 截图排除设置异常: {1}",
             "log_icon_load_failed": "图标加载失败，请检查路径！",
             "log_app_user_model_id_failed": "设置 Windows AppUserModelID 失败: {0}",
-            "log_cleanup": "FaintOCR 4.2.2 资源清理完成",
+            "log_cleanup": "FaintOCR {version} 资源清理完成",
             "log_language_changed": "界面语言已切换: {0}",
             "ui_ocr_manual_idle": "手动 OCR：待命",
             "ui_ocr_manual_active": "手动 OCR：识别中",
@@ -375,7 +410,7 @@ class I18n:
             "ui_ocr_auto_on": "自动 OCR：已开启",
             "ui_ocr_detect_off": "检测 OCR：已关闭",
             "ui_ocr_detect_on": "检测 OCR：已开启",
-            "app_title": "FaintOCR 4.2.2",
+            "app_title": "FaintOCR {version}",
             "ui_download_progress": "正在下载：{0} · {1} · {2}% · {3} · {4}",
             "status_ocr_done": "OCR 完成",
             "status_match_done": "匹配成功 · {0}%",
@@ -521,14 +556,38 @@ class I18n:
             "status_ocr_error": "OCR execution error: {0}",
             "err_cancelled": "Operation cancelled",
             "ui_settings_title": "FaintOCR Settings",
-            "ui_settings_hint": "Recognition, matching, and output options",
-            "ui_status_connected": "FaintOCR 4.2.2 connected to OCR controller",
+            "ui_settings_hint": "Recognition, matching, output and English learning",
+            "ui_status_connected": "FaintOCR {version} connected to OCR controller",
             "ui_section_basic": "Basic Settings",
             "ui_reset_defaults": "Restore Defaults",
             "ui_section_ocr": "OCR Operation",
             "ui_section_region": "Recognition Region",
             "ui_section_match": "Game, Language, and Matching",
             "ui_section_output": "Output Settings",
+            "ui_section_learning": "English Learning",
+            "learn_mode": "Learning mode",
+            "learn_off": "Off",
+            "learn_manual_mode": "Manual",
+            "learn_auto_mode": "Automatic",
+            "learn_model": "DeepSeek model",
+            "learn_key": "API key (session only, leave blank for local configuration)",
+            "learn_word": "Words",
+            "learn_phrase": "Expressions",
+            "learn_grammar": "Grammar",
+            "learn_hint": "Click Study in manual mode. Automatic mode sends stable English subtitles. English text and follow-up questions go to DeepSeek and may incur charges. Click for a preview or double-click for details.",
+            "learn_start": "Study",
+            "learn_detail": "Details",
+            "learn_detail_hint": "Show or hide the explanation",
+            "learn_follow": "Resume",
+            "learn_retry": "Retry",
+            "learn_paused": "Reading paused · Click Resume to see the latest subtitle",
+            "learn_waiting": "Waiting for English source text or a matched English translation",
+            "learn_manual": "Manual · Click Study to annotate English",
+            "learn_stable": "Automatic · Waiting for stable text",
+            "learn_pending": "Annotating · {} items",
+            "learn_partial": "Partial result · {} items, retry available",
+            "learn_ready": "{} items · Click to preview, double-click for details",
+            "learn_missing_key": "Enter an API key in English Learning or check the local configuration.",
             "ui_interface_language": "Interface Language",
             "ui_subtitle_font_size": "Subtitle Font Size",
             "ui_manual": "Manual",
@@ -636,7 +695,7 @@ class I18n:
             "log_capture_exclusion_error": "[{0}] Capture exclusion error: {1}",
             "log_icon_load_failed": "Icon loading failed. Please check the path.",
             "log_app_user_model_id_failed": "Failed to set Windows AppUserModelID: {0}",
-            "log_cleanup": "FaintOCR 4.2.2 resources cleaned up",
+            "log_cleanup": "FaintOCR {version} resources cleaned up",
             "log_language_changed": "Interface language changed: {0}",
             "ui_ocr_manual_idle": "Manual OCR: Idle",
             "ui_ocr_manual_active": "Manual OCR: Running",
@@ -644,7 +703,7 @@ class I18n:
             "ui_ocr_auto_on": "Auto OCR: On",
             "ui_ocr_detect_off": "Detect OCR: Off",
             "ui_ocr_detect_on": "Detect OCR: On",
-            "app_title": "FaintOCR 4.2.2",
+            "app_title": "FaintOCR {version}",
             "ui_download_progress": "Downloading: {0} · {1} · {2}% · {3} · {4}",
             "status_ocr_done": "OCR completed",
             "status_match_done": "Matched · {0}%",
@@ -750,6 +809,8 @@ class I18n:
     @classmethod
     def get(cls, key, *args):
         template = cls.TEXT.get(cls.current_lang, {}).get(key, key)
+        if "{version}" in template:
+            return template.format(version=application_version())
         return template.format(*args) if args else template
 
     @classmethod
@@ -980,6 +1041,10 @@ class UserConfigManager:
                 "match_mode": Config.DEFAULTS["match_mode"],
                 "similarity_threshold": Config.DEFAULTS["similarity_threshold"],
             },
+            "learning": {
+                "mode": 0, "model": MODELS[0],
+                "layers": {"word": True, "phrase": True, "grammar": True},
+            },
             "output": {
                 "auto_copy": Config.DEFAULTS["auto_copy"],
                 "auto_save": Config.DEFAULTS["auto_save"],
@@ -1081,6 +1146,19 @@ class UserConfigManager:
                 *Config.UI_RANGES["similarity_threshold"],
                 config["match"]["similarity_threshold"],
             )
+
+        learning = raw_config.get("learning")
+        if isinstance(learning, dict):
+            saved = config["learning"]
+            mode = learning.get("mode")
+            if type(mode) is int and mode in (0, 1, 2):
+                saved["mode"] = mode
+            if learning.get("model") in MODELS:
+                saved["model"] = learning["model"]
+            layers = learning.get("layers")
+            if isinstance(layers, dict):
+                for name in saved["layers"]:
+                    saved["layers"][name] = cls._bool(layers.get(name), True)
 
         if isinstance(raw_output, dict):
             config["output"]["auto_copy"] = cls._bool(raw_output.get("auto_copy"), config["output"]["auto_copy"])
@@ -2334,11 +2412,8 @@ class OCRWorker(QtCore.QRunnable):
     """
 
     class Signals(QtCore.QObject):
-        # 修改前: finished = QtCore.Signal(str, str)
-
-        # 修改后: 增加一个 bool 参数代表 is_success
-        # 格式: (是否成功, 主文本/错误信息, 状态栏附加信息, 是否允许自动复制/保存)
-        finished = QtCore.Signal(bool, str, str, bool, str, object, object)
+        # 成功时传递结构化字幕，异常时传递错误文本。
+        finished = QtCore.Signal(bool, object, str, bool, str, object, object)
         debug = QtCore.Signal(str)
         status = QtCore.Signal(str)
 
@@ -2517,7 +2592,6 @@ class OCRWorker(QtCore.QRunnable):
             t_start = time.perf_counter()
 
             # 提取常规参数
-            ocr_engine_std = self.task_data.get('ocr_engine_std')
             ocr_engine_light = self.task_data.get('ocr_engine_light')
             text_matcher = self.task_data.get('text_matcher')
             match_mode = self.task_data.get('match_mode', 0)
@@ -2614,11 +2688,15 @@ class OCRWorker(QtCore.QRunnable):
                 "detect_to_trigger": self.task_data.get("detect_to_trigger"),
             }
 
+            subtitle = SubtitleResult(
+                game=game_key, source_lang=source_lang, target_lang=self.task_data.get("target_lang", ""),
+                generation=self.task_data.get("subtitle_generation", 0),
+            )
             # --- 修改点 A: OCR 识别为空的处理 ---
             # 无论是 None (彻底没字) 还是 "" (被过滤空了)，对于 UI 来说都是“没识别到有效文本”
             if not raw_text or raw_text.strip() == "":
                 self.signals.finished.emit(
-                    True, "", I18n.get("status_no_text"), False, self.task_data.get("task_source", "manual"),
+                    True, subtitle, I18n.get("status_no_text"), False, self.task_data.get("task_source", "manual"),
                     self.task_data.get("detect_session_id"), perf_metrics
                 )
                 return
@@ -2633,20 +2711,12 @@ class OCRWorker(QtCore.QRunnable):
             match_cost = t_end - t_process2
             perf_metrics["match"] = match_cost
 
-            if text_translated:
-                # 匹配成功：允许自动复制/保存
-                subtitle_text = f"{text_original}\n{text_translated}"
-                status_info = ""
+            subtitle = subtitle.with_text(raw_text, text_original, text_translated, similarity)
+            if subtitle.matched:
                 perf_metrics["similarity"] = similarity
-                allow_auto_output = True
-            else:
-                # 未匹配：匹配模式关闭时保留原行为；匹配模式开启时不复制/保存未匹配原文
-                subtitle_text = text_original
-                status_info = ""
-                allow_auto_output = (match_mode == 0)
-
+            allow_auto_output = subtitle.matched or match_mode == 0
             self.signals.finished.emit(
-                True, subtitle_text, status_info, allow_auto_output, self.task_data.get("task_source", "manual"),
+                True, subtitle, "", allow_auto_output, self.task_data.get("task_source", "manual"),
                 self.task_data.get("detect_session_id"), perf_metrics
             )
 
@@ -3006,7 +3076,7 @@ class OCRTaskManager(QtCore.QObject):
     任务管理器
     使用生产者-消费者模式管理 OCR 请求，防止短时间内大量任务卡死程序
     """
-    task_completed = QtCore.Signal(bool, str, str, bool, str, object, object)
+    task_completed = QtCore.Signal(bool, object, str, bool, str, object, object)
     task_dropped = QtCore.Signal(str, object)
     task_debug = QtCore.Signal(str)
     task_status = QtCore.Signal(str)
@@ -3111,7 +3181,7 @@ class OCRController(QtCore.QObject):
     ui_state_signal = QtCore.Signal(str, list, int, int)
     ui_lock_signal = QtCore.Signal(bool)  # 锁定/解锁界面操作
 
-    ocr_result_signal = QtCore.Signal(bool, str, str, bool, str)  # OCR完成信号，含任务来源
+    ocr_result_signal = QtCore.Signal(bool, str, str, bool, str, object)  # 最后一项为当前会话的结构化字幕
     ocr_status_signal = QtCore.Signal(str)
     manual_ocr_dropped_signal = QtCore.Signal()
     detect_status_signal = QtCore.Signal(str)
@@ -3127,6 +3197,7 @@ class OCRController(QtCore.QObject):
         self.current_game = Config.DEFAULTS["game"]
         self.source_lang = Config.DEFAULTS["source_lang"]
         self.target_lang = Config.DEFAULTS["target_lang"]
+        self.subtitle_generation = 0
         self.match_mode = Config.DEFAULTS["match_mode"]
         self.similarity_threshold = Config.DEFAULTS["similarity_threshold"]
         self.personalization_profiles = {
@@ -3262,7 +3333,7 @@ class OCRController(QtCore.QObject):
         if self.ocr_engine_std is None or self.ocr_engine_light is None:
             message = I18n.get("err_ocr_engine_uninitialized")
             logger.error(message)
-            self.ocr_result_signal.emit(False, message, "", False, task_source)
+            self.ocr_result_signal.emit(False, message, "", False, task_source, None)
             return False
 
         x, y, w, h = region
@@ -3276,7 +3347,7 @@ class OCRController(QtCore.QObject):
                 img_cv = cv2.cvtColor(img_np, cv2.COLOR_BGRA2BGR)
         except Exception as e:
             logger.error(I18n.get("log_capture_failed", e))
-            self.ocr_result_signal.emit(False, I18n.get("err_capture_exception", e), "", False, task_source)
+            self.ocr_result_signal.emit(False, I18n.get("err_capture_exception", e), "", False, task_source, None)
             return False
         # ===================================================
 
@@ -3289,6 +3360,8 @@ class OCRController(QtCore.QObject):
             'ocr_engine_light': self.ocr_engine_light,
             'game_key': self.current_game,
             'source_lang': self.source_lang,
+            'target_lang': self.target_lang,
+            'subtitle_generation': self.subtitle_generation,
             'task_source': task_source,
         }
         self.task_manager.submit_task(task_data)
@@ -3298,7 +3371,7 @@ class OCRController(QtCore.QObject):
         if self.ocr_engine_std is None or self.ocr_engine_light is None:
             message = I18n.get("err_ocr_engine_uninitialized")
             logger.error(message)
-            self.ocr_result_signal.emit(False, message, "", False, task_source)
+            self.ocr_result_signal.emit(False, message, "", False, task_source, None)
             return False
         task_data = {
             "img_cv": img_cv,
@@ -3309,6 +3382,8 @@ class OCRController(QtCore.QObject):
             "ocr_engine_light": self.ocr_engine_light,
             "game_key": self.current_game,
             "source_lang": self.source_lang,
+            "target_lang": self.target_lang,
+            "subtitle_generation": self.subtitle_generation,
             "task_source": task_source,
             "detect_session_id": detect_session_id,
             "detect_to_trigger": (
@@ -3427,6 +3502,12 @@ class OCRController(QtCore.QObject):
         stale_detect_session = task_source == "detect" and detect_session_id != self.detect_session_id
         if stale_detect_session:
             logger.debug(I18n.get("log_old_detect_result", detect_session_id))
+        subtitle = None
+        if is_success:
+            result = main_text
+            main_text = result.display_text
+            if not stale_detect_session and result.generation == self.subtitle_generation:
+                subtitle = result
         if perf_metrics:
             perf_info = self._format_performance_stats(task_source, perf_metrics)
             similarity = perf_metrics.get("similarity")
@@ -3438,7 +3519,7 @@ class OCRController(QtCore.QObject):
             logger.info(I18n.get("log_ocr_complete", log_text, status_info) + "\n")
         else:
             logger.error(I18n.get("log_task_failed", main_text) + "\n")
-        self.ocr_result_signal.emit(is_success, main_text, status_info, allow_auto_output, task_source)
+        self.ocr_result_signal.emit(is_success, main_text, status_info, allow_auto_output, task_source, subtitle)
         if task_source == "detect" and not stale_detect_session:
             self._finish_detect_task(detect_session_id, I18n.get("detect_reason_ocr_complete"))
 
@@ -3710,7 +3791,7 @@ FONT_FILES = [
 
 def apply_capture_exclusion(widget, label):
     """Keep floating UI out of Windows screen captures used by OCR."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" or QApplication.platformName() != "windows":
         return None
     try:
         hwnd = int(widget.winId())
@@ -5487,6 +5568,7 @@ class SubtitleWindow(SoftWidget):
     def __init__(self, parent=None, floating=False):
         super().__init__(parent, floating)
         self.pinned = False
+        self.learning = None
         self.subtitle_text = I18n.get("sub_waiting")
         self.status_text = I18n.get("ui_status_connected")
         self.ocr_active = False
@@ -5587,6 +5669,9 @@ class SubtitleWindow(SoftWidget):
 
     def set_subtitle_font_size(self, size):
         self.subtitle_font_size = size
+        if self.learning and self.learning.widget:
+            self.learning.widget.view.set_font_size(size)
+            self.learning.widget.reposition()
         self.update()
 
     def set_background_opacity(self, opacity):
@@ -5687,7 +5772,24 @@ class SubtitleWindow(SoftWidget):
     def debug_rect(self):
         return QRectF(30, self._subtitle_height + 42, self.width() - 60, self.debug_box_height)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.learning:
+            self.learning.visibility_changed(True)
+
+    def hideEvent(self, event):
+        if self.learning:
+            self.learning.visibility_changed(False)
+        super().hideEvent(event)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if self.learning and self.learning.widget:
+            self.learning.widget.reposition()
+
     def refresh_text_views(self):
+        if self.learning:
+            self.learning.layout()
         debug = self.debug_rect()
         self.debug_text_view.setGeometry(
             QRect(round(debug.left() + 9), round(debug.top() + 22), round(debug.width() - 22), round(debug.height() - 28))
@@ -5946,19 +6048,25 @@ class SubtitleWindow(SoftWidget):
         p.drawRoundedRect(body, 22, 22)
         p.restore()
 
-        p.setFont(QFont("Microsoft YaHei UI", self.subtitle_font_size, QFont.Medium))
-        p.setPen(color("#f2f3fa"))
-        p.drawText(
-            QRectF(31, 24, self.width() - 62, max(50, self._subtitle_height - 66)),
-            Qt.AlignCenter | Qt.TextWordWrap,
-            self.subtitle_text,
-        )
+        studying = self.learning and self.learning.mode
+        if not studying or self.learning.widget.isHidden():
+            p.setFont(QFont("Microsoft YaHei UI", self.subtitle_font_size, QFont.Medium))
+            p.setPen(color("#f2f3fa"))
+            p.drawText(
+                QRectF(31, 24, self.width() - 62, max(50, self._subtitle_height - 66)),
+                Qt.AlignCenter | Qt.TextWordWrap,
+                self.subtitle_text,
+            )
         p.setFont(QFont("Microsoft YaHei UI", 8))
         p.setPen(color("#a7abba"))
+        margin = 180 if studying else 31
+        status = self.status_text
+        if studying:
+            status = self.learning.status() + "    ·    " + status
+            status = p.fontMetrics().elidedText(status, Qt.ElideRight, self.width() - 2 * margin)
         p.drawText(
-            QRectF(31, self._subtitle_height - 47, self.width() - 62, 22),
-            Qt.AlignCenter,
-            self.status_text,
+            QRectF(margin, self._subtitle_height - 47, self.width() - 2 * margin, 22),
+            Qt.AlignCenter, status,
         )
 
         for name, center in self.control_centers()[:2]:
@@ -6209,6 +6317,11 @@ class SettingsWindow(SoftWidget):
             QLabel#lockHint { color: #c8c2e8; background: #29263a; border: 1px solid #57506f;
                               border-radius: 7px; padding: 6px 9px; font-size: 8pt; }
             QComboBox, QSlider, QLineEdit { color: #d2d4df; }
+            QCheckBox { spacing: 7px; color: #d2d4df; }
+            QCheckBox::indicator { width: 13px; height: 13px; background: #252936;
+                                   border: 1px solid #595f76; border-radius: 4px; }
+            QCheckBox::indicator:checked { background: #978dff; border-color: #b4aaff; }
+            QCheckBox::indicator:hover { border-color: #e0dbff; }
             QComboBox, QLineEdit { background: #252936; border: 1px solid #363b4c; border-radius: 8px;
                         padding: 5px 9px; min-height: 22px; }
             QComboBox:hover { border-color: #615bd1; background: #292d3b; }
@@ -6304,6 +6417,7 @@ class SettingsWindow(SoftWidget):
         sections.addWidget(self.build_region_section())
         sections.addWidget(self.build_match_section())
         sections.addWidget(self.build_output_section())
+        sections.addWidget(self.build_learning_section())
         self.scroll_area.setWidget(content)
         layout.addWidget(self.scroll_area, 1)
         status_bar = QtWidgets.QFrame()
@@ -6329,6 +6443,7 @@ class SettingsWindow(SoftWidget):
         profile = Config.personalization_default(game, source_lang)
         return {
             "interface_language": config["ui"]["interface_language"],
+            "learning": config["learning"],
             "ocr_mode": config["ocr"]["mode"],
             "auto_frequency_per_4s": config["ocr"]["auto_frequency_per_4s"],
             "detect_frequency": config["ocr"]["detect_frequency"],
@@ -6366,12 +6481,16 @@ class SettingsWindow(SoftWidget):
             self.auto_save,
             self.subtitle_font_size,
             self.interface_language,
+            self.learning_mode,
+            self.learning_model,
+            *self.learning_layers.values(),
         )
         blockers = [QtCore.QSignalBlocker(control) for control in controls]
         if not preserve_interface_language:
             self.interface_language.setCurrentIndex(
                 self.interface_language.findData(self.initial_value("interface_language"))
             )
+        self.apply_learning_settings()
         self.run_mode.setValue(self.initial_value("ocr_mode"))
         self.run_params.setCurrentIndex(self.initial_value("ocr_mode"))
         self.auto_frequency.setValue(self.initial_value("auto_frequency_per_4s"))
@@ -6687,6 +6806,50 @@ class SettingsWindow(SoftWidget):
         layout.addLayout(row)
         return frame
 
+    LEARNING_MODES = ("learn_off", "learn_manual_mode", "learn_auto_mode")
+
+    def build_learning_section(self):
+        frame, layout = self.section("F", "ui_section_learning")
+        row = QtWidgets.QHBoxLayout()
+        self.learning_mode = self.combo_box([I18n.get(key) for key in self.LEARNING_MODES])
+        self.learning_model = self.combo_box(MODELS)
+        row.addWidget(self.field("learn_mode", self.learning_mode), 1)
+        row.addWidget(self.field("learn_model", self.learning_model), 1)
+        layout.addLayout(row)
+        self.learning_key = QtWidgets.QLineEdit()
+        self.learning_key.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.learning_key.setAccessibleName("DeepSeek API Key")
+        layout.addWidget(self.field("learn_key", self.learning_key))
+        layers = QtWidgets.QHBoxLayout()
+        self.learning_layers = {}
+        for name in ("word", "phrase", "grammar"):
+            check = QtWidgets.QCheckBox(I18n.get("learn_" + name))
+            self.learning_layers[name] = check
+            layers.addWidget(check)
+        layout.addLayout(layers)
+        hint = QtWidgets.QLabel(I18n.get("learn_hint"))
+        hint.setProperty("i18nKey", "learn_hint")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.apply_learning_settings()
+        return frame
+
+    def apply_learning_settings(self):
+        learning = self.initial_value("learning")
+        self.learning_mode.setCurrentIndex(learning["mode"])
+        self.learning_model.setCurrentText(learning["model"])
+        self.learning_key.clear()
+        for name, check in self.learning_layers.items():
+            check.setChecked(learning["layers"][name])
+
+    def learning_config(self):
+        return {
+            "mode": self.learning_mode.currentIndex(),
+            "model": self.learning_model.currentText(),
+            "layers": {name: check.isChecked() for name, check in self.learning_layers.items()},
+        }
+
     def output_toggle(self, title_key, checked):
         button = QtWidgets.QPushButton()
         button.setObjectName("outputToggle")
@@ -6887,6 +7050,10 @@ class SettingsWindow(SoftWidget):
         for slider in self.findChildren(QtWidgets.QSlider):
             if hasattr(slider, "_value_formatter"):
                 slider._value_label.setText(slider._value_formatter(slider.value()))
+        for index, key in enumerate(self.LEARNING_MODES):
+            self.learning_mode.setItemText(index, I18n.get(key))
+        for name, check in self.learning_layers.items():
+            check.setText(I18n.get("learn_" + name))
         for index in range(self.game_combo.count()):
             game_key = self.game_combo.itemData(index)
             self.game_combo.setItemText(index, I18n.game_name(game_key))
@@ -7149,6 +7316,7 @@ class FaintOCRApplication(QtCore.QObject):
         self.subtitle = SubtitleWindow(floating=True)
         self.settings = SettingsWindow({
             "interface_language": self.user_config["ui"]["interface_language"],
+            "learning": self.user_config["learning"],
             "ocr_mode": ocr_config["mode"],
             "auto_frequency_per_4s": ocr_config["auto_frequency_per_4s"],
             "detect_frequency": ocr_config["detect_frequency"],
@@ -7164,6 +7332,8 @@ class FaintOCRApplication(QtCore.QObject):
             "auto_save": output_config["auto_save"],
             "subtitle_font_size": subtitle_config["font_size"],
         })
+        self.learning = LearningAdapter(self.subtitle, self.settings, I18n.get, apply_capture_exclusion)
+        self.subtitle.learning = self.learning
         self.ball.settings_window = self.settings
 
         self.ocr_region = tuple(ocr_config["region"])
@@ -7196,6 +7366,7 @@ class FaintOCRApplication(QtCore.QObject):
         self.log_bridge = FloatingDebugLogBridge(self)
         self.log_bridge.install(self.append_debug)
         self.initialize_positions()
+        self.learning.set_mode(self.settings.learning_mode.currentIndex())
         self.controller._refresh_ui_state()
 
     def apply_user_config_to_controller(self):
@@ -7251,6 +7422,8 @@ class FaintOCRApplication(QtCore.QObject):
         self.subtitle.set_subtitle_font_size(defaults["subtitle"]["font_size"])
         self.subtitle.set_background_opacity(defaults["subtitle"]["opacity"])
         self.subtitle.setVisible(self.subtitle_visible)
+        self.learning.set_mode(LearningAdapter.OFF)
+        self.invalidate_learning()
         self.settings.apply_state(default_state, preserve_interface_language=True)
         self.update_subtitle_context()
         self.subtitle.update_match_mode(self.controller.match_mode)
@@ -7295,6 +7468,10 @@ class FaintOCRApplication(QtCore.QObject):
         self.settings.personalizationChanged.connect(self.set_personalization)
         self.settings.autoCopyChanged.connect(self.set_auto_copy)
         self.settings.autoSaveChanged.connect(self.set_auto_save)
+        self.settings.learning_mode.currentIndexChanged.connect(self.learning.set_mode)
+        self.settings.learning_model.currentIndexChanged.connect(self.learning.reset)
+        for check in self.settings.learning_layers.values():
+            check.toggled.connect(self.learning.set_layers)
         self.settings.subtitleFontSizeChanged.connect(self.set_subtitle_font_size)
         self.settings.interfaceLanguageChanged.connect(self.set_interface_language)
         self.settings.resetDefaultsRequested.connect(self.restore_default_settings)
@@ -7594,7 +7771,12 @@ class FaintOCRApplication(QtCore.QObject):
             self.ocr_region, self.detect_frequency, self.detect_sensitivity
         )
 
+    def invalidate_learning(self):
+        self.controller.subtitle_generation += 1
+        self.learning.invalidate()
+
     def set_game(self, game):
+        self.invalidate_learning()
         self.controller.set_game(game)
         self.sync_personalization_controls()
         self.update_detection()
@@ -7603,6 +7785,7 @@ class FaintOCRApplication(QtCore.QObject):
 
     def set_languages(self, source, target):
         self._last_auto_saved_matched_text = None
+        self.invalidate_learning()
         self.controller.set_languages(source, target)
         self.sync_personalization_controls()
         self.update_subtitle_context()
@@ -7612,12 +7795,14 @@ class FaintOCRApplication(QtCore.QObject):
 
     def set_match_mode(self, mode):
         self._last_auto_saved_matched_text = None
+        self.invalidate_learning()
         self.controller.set_match_mode(mode)
         self.subtitle.update_match_mode(mode)
         match_name = I18n.get(("ui_match_off", "ui_match_exact", "ui_match_prefix")[mode])
         self.show_settings_status(I18n.get("status_match_mode_changed", match_name))
 
     def set_threshold(self, threshold):
+        self.invalidate_learning()
         self.controller.set_threshold(threshold)
         self.show_settings_status(I18n.get("status_threshold_changed", threshold))
 
@@ -7627,6 +7812,8 @@ class FaintOCRApplication(QtCore.QObject):
         nickname_changed = nickname != self.controller.player_nickname
         gender_changed = gender != self.controller.protagonist_gender
         self._last_auto_saved_matched_text = None
+        if nickname_changed or gender_changed:
+            self.invalidate_learning()
         self.controller.set_personalization(nickname, gender)
         messages = []
         if nickname_changed:
@@ -7671,6 +7858,7 @@ class FaintOCRApplication(QtCore.QObject):
             self.settings.interface_language.setCurrentIndex(language_index)
             del language_blocker
         self.settings.retranslate_ui()
+        self.learning.refresh()
         self.subtitle.retranslate_ui(self.ocr_mode, self.controller.match_mode)
         self.update_subtitle_context()
         self.show_settings_status(I18n.get("ui_status_connected"))
@@ -7691,6 +7879,7 @@ class FaintOCRApplication(QtCore.QObject):
         self.selection_overlay.show()
 
     def handle_region_selected(self, rect):
+        self.invalidate_learning()
         self.ocr_region = (rect.x(), rect.y(), rect.width(), rect.height())
         self.update_detection()
         message = I18n.get("status_region_ok", rect.x(), rect.y(), rect.width(), rect.height())
@@ -7712,7 +7901,7 @@ class FaintOCRApplication(QtCore.QObject):
     def _build_ocr_summary(self, task_source, status_info):
         # Only parse the current-run line and require a real field boundary.
         # Otherwise "OCR:" also matches the tail of "检测→触发OCR:".
-        current_line = (status_info or "").splitlines()[0]
+        current_line = (status_info or "").partition("\n")[0]
         fields = [field.strip() for field in current_line.split("|")]
 
         def field_seconds(*labels):
@@ -7749,17 +7938,21 @@ class FaintOCRApplication(QtCore.QObject):
         if self.ocr_mode == 0:
             self.sync_ball_state(self._manual_ocr_pending > 0)
 
-    def handle_ocr_result(self, is_success, main_text, status_info, allow_auto_output, task_source):
+    def handle_ocr_result(self, is_success, main_text, status_info, allow_auto_output, task_source, subtitle=None):
+        if self._cleaned_up:
+            return
         if not is_success:
             self.show_floating_status(main_text, error=True)
-        elif not main_text:
-            self.subtitle.update_text("...")
-            self.show_floating_status(self._build_ocr_summary(task_source, status_info))
         else:
-            self.subtitle.update_text(main_text)
-
+            # Keep automatic OCR output independent of the currently inspected sentence.
+            if main_text:
+                self.process_output(main_text, allow_auto_output)
+            if subtitle is not None:
+                self.learning.accept(subtitle)
+            elif not self.learning.mode:
+                self.learning.invalidate()
+                self.subtitle.update_text(main_text)
             self.show_floating_status(self._build_ocr_summary(task_source, status_info))
-            self.process_output(main_text, allow_auto_output)
         if task_source == "manual":
             self.finish_manual_ocr_request()
 
@@ -7940,6 +8133,7 @@ class FaintOCRApplication(QtCore.QObject):
                 "match_mode": self.controller.match_mode,
                 "similarity_threshold": self.controller.similarity_threshold,
             },
+            "learning": self.settings.learning_config(),
             "output": {
                 "auto_copy": self.auto_copy,
                 "auto_save": self.auto_save,
@@ -7975,6 +8169,7 @@ class FaintOCRApplication(QtCore.QObject):
         self.close_tutorial_overlay()
         UserConfigManager.save(self.create_user_config_snapshot())
         self.ocr_timer.stop()
+        self.learning.close()
         self.controller.cleanup()
         self.ball.timer.stop()
         self.ball.collapse_timer.stop()

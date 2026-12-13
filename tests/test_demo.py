@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'packages'))
 from ia_learning_core import core, PROMPT_ROOT
 
-# 本机对照文件的固定位置；其他机器（如 CI）用 FAINTOCR_REFERENCE_PATH 指定，缺失时才跳过。
-DEFAULT_REFERENCE_PATH = Path(r'D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py')
+# The isolated historical snapshot keeps the comparison runnable on CI.
+DEFAULT_REFERENCE_PATH = ROOT / 'hover-isolation/snapshots/old.py'
 
 
 def baseline_logic():
@@ -344,7 +344,7 @@ class DemoTests(unittest.TestCase):
         w.demo()
         w.apply_json()
         self.assertTrue(w.offline)
-        with patch('explanations.available', return_value=QRect(0, 0, 1920, 1080)) as screen:
+        with patch('ia_learning_core.explanations.available', return_value=QRect(0, 0, 1920, 1080)) as screen:
             s.move(160, 0)
             w.select_item(2)
             self.assertTrue(screen.return_value.contains(s.preview.geometry()))

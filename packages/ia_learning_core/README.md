@@ -1,12 +1,23 @@
 # IA Learning Core
 
-- `core.py`：标准库实现的请求、解析、后台任务及固定提示词文件读写；不依赖第三方包。
-- `view.py`：依赖 PySide6 的标注视图，只用 QtCore / QtGui / QtWidgets。
-- `prompts/annotation.txt`：标注提示词。
-- `prompts/explanation.txt`：解释提示词。
-- `__init__.py`：导出 `PROMPT_ROOT`、`prompt_dir()`、`prompt_path()`，不自动导入 Qt。
+`LearningController` 与 `LearningWidget` 由 FaintOCR 和 Demo 共同使用。两个程序各自创建实例，不需要进程间通信。
 
-## 安装
+| 模块 | 责任 |
+| --- | --- |
+| `core.py` | 标准库实现的请求、解析、后台任务及提示词文件读写 |
+| `settings.py`、`session.py` | 模型、运行时设置读取、对话历史 |
+| `controller.py` | 管理单个学习文档、选择、解释请求、延迟速览、缓存和事件轮询 |
+| `view.py`、`subtitle.py` | Qt 排版和绘制、悬停、选中、跨行定位及浮窗联动 |
+| `explanations.py` | 速览卡片、Markdown 详解与追问面板 |
+| `prompts/` | 标注、速览、详解和追问四套提示词 |
+
+## 接入方式
+
+宿主在 Qt 主线程创建 `LearningWidget`，用 `LearningSettings` 提供模型、密钥和提示词读取函数。调用 `LearningController.set_text(text)` 可仅显示文本并使旧请求失效，`annotate(text)` 会发起标注。控制器持有 `LearningCore` 并轮询事件，退出时调用 `close()`。Demo 订阅请求快照及标注事件，正式版只传入 OCR 选出的英文。
+
+`LearningWidget.prefix` 和 `suffix` 可放置双语字幕的另一种语言。仅在排版时平移范围，业务数据与模型消息中的下标始终相对于英文。标注请求串行执行，最多保留一个尚未执行的请求。文档版本变化会丢弃排队的旧任务及迟到的结果。`cache_size` 控制跨文档标注缓存，默认关闭，正式版设为 64。
+
+## 流式标注
 
 标注请求默认使用 SSE 流式传输；每个非空内容增量在后台线程解析，
 从累计 JSON 中读取已闭合字段。解析快照存入单槽邮箱，`poll()` 每轮只取最新
@@ -18,6 +29,8 @@
 断流时保留预览，但提示结果不完整。解释请求仍使用非流式 JSON。
 默认传输支持 `request_annotations(key, payload, on_delta=callback)`，回调接收累计文本；
 原有注入的双参数 transport 仍返回完整响应体。旧 revision 的增量和终态均被丢弃。
+
+## 安装
 
 工作区提供 `pyproject.toml`（setuptools 后端），包目录为 `packages/`，提示词通过 `package-data` 随包分发：
 
@@ -33,7 +46,7 @@
 
 1. `IA_PROMPT_DIR` 环境变量；
 2. 源码检出（包目录旁有 `.git`）时是包内 `prompts/`；
-3. 安装后的包使用 `%APPDATA%\IA\ia-learning-core\prompts\`，首次使用时从包内默认值复制。
+3. 安装后的包使用 `%APPDATA%\IA\ia-learning-core\prompts\`，首次使用时从包内默认值复制。同目录的 `*.default.sha256` 记录上次默认值的摘要。只有内容仍与旧默认值一致时才自动更新，显式配置的目录和已修改的副本保留原样。
 
 `PromptFile.save()` 检查空内容和外部修改后保存；源码检出时的历史由 Git 记录。应用通过 `prompt_path()` 指定文件，不扫描目录或选择版本。
 
@@ -41,7 +54,7 @@
 
 `core.config_candidates()` 给出密钥文件优先级：`IA_LEARNING_CONFIG_PATH` → 用户配置目录 `%APPDATA%\IA\ia-learning-core\` → 仓库根目录；设置了 `IA_LEARNING_CONFIG_PATH` 时只使用该文件，文件不存在直接报错，不回退到后面的位置。`DEEPSEEK_API_KEY` 环境变量优先于这些文件；`LearningCore.annotate(...)` 与 `explain(...)` 的关键字参数 `key` 优先级最高。资源和配置定位不依赖工作目录。
 
-Demo 的提示词编辑器属于其入口，5.4.3 仅为对照基线，都不依赖本包的界面代码。
+提示词编辑器仅位于 Demo，正式版通过同一套路径读取已保存的文件。
 
 `LearningCore.discuss(number, prompt, model, turns, key=..., detail_prompt=...)` 用于详解与追问。宿主管理对话历史，将已有回答及新问题放入 `turns`，首次详解传空列表。返回值是提交的请求体。`poll()` 以 `discussion` 事件返回结果，追问使用独立的 prompt，并通过 detail_prompt 指定首次详解的提示词。令牌通过文档版本、句序号、句内 ID、原文范围、标准形式、子类、详解提示词和模型名区分会话，流式更新改变列表下标时仍可识别同一条目。宿主应串行发送同一会话的请求。这些结果不写入 `explain()` 的速览缓存。
 

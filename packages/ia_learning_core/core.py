@@ -727,12 +727,15 @@ class LearningCore:
         self._events = queue.Queue()
         self._snapshot_lock = threading.Lock()
         self._latest_annotation = None
+        self._annotation_running = False
+        self._next_annotation = None
         self._closed = False
 
     def reset(self):
         with self._snapshot_lock:
             self.revision += 1
             self._latest_annotation = None
+            self._next_annotation = None
         self.explanation_cache.clear()
         self.explanation_pending.clear()
         self.selected_explanation = None
@@ -807,7 +810,29 @@ class LearningCore:
                 self._publish_annotation(event)
             else:
                 self._events.put(event)
-        threading.Thread(target=run, daemon=True).start()
+        if kind != 'annotation':
+            threading.Thread(target=run, daemon=True).start()
+            return
+
+        # OCR can advance while an HTTP call is blocked. One annotation transport
+        # per document owner, with at most one replaceable waiting request.
+        with self._snapshot_lock:
+            self._next_annotation = (token, run)
+            if self._annotation_running:
+                return
+            self._annotation_running = True
+        threading.Thread(target=self._drain_annotations, daemon=True).start()
+
+    def _drain_annotations(self):
+        while True:
+            with self._snapshot_lock:
+                if self._next_annotation is None:
+                    self._annotation_running = False
+                    return
+                token, run = self._next_annotation
+                self._next_annotation = None
+            if not self._closed and token[0] == self.revision:
+                run()
 
     def annotate(self, source, prompt, model, *, key=None):
         self._ensure_open()

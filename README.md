@@ -1,47 +1,43 @@
-# IA Python Workspace
+# FaintOCR
 
-IA 的 Python 项目与公共代码仓库，统一使用 Git 管理。
+从 `6.2.0` 开始，[FaintOCR](projects/faintocr/README.md) 与 [Demo](projects/faintocr-demo/README.md) 共用一套英语学习组件。两个程序单独启动，无需同时运行。仓库根目录的 `VERSION` 决定应用标题与共享包的构建版本。
+
+| 入口 | 英文来源 | 独有功能 |
+| --- | --- | --- |
+| `projects/faintocr/main.py` | 英文 OCR 原文或游戏词库命中的英文译文 | 选区、识别、双语字幕、复制与导出、稳定后自动学习 |
+| `projects/faintocr-demo/main.py` | 手动输入、示例或本地 JSON | 提示词编辑、请求快照、JSON 诊断、离线演示 |
+
+在正式版的 **设置 → F 英语学习** 中选模式。初始为「关闭」。选择「手动学习」后点击字幕窗的「学习」，或选择「自动学习」在字幕窗可见且英文稳定 800 毫秒后标注。联网学习会把英文字幕及相关问题发给 DeepSeek，可能产生费用。单击标注看速览，再次点击或双击进入详解和追问。详见[使用说明](projects/faintocr/README.md#英语学习)。
 
 ## 目录结构
 
 ```text
 projects/
 ├── faintocr/
-│   ├── README.md
-│   ├── main.py
+│   ├── main.py                   # OCR、匹配、设置、浮窗和输出
+│   ├── learning_adapter.py       # 分离原译文、稳定判定与阅读锁定
 │   ├── assets/logo.ico
-│   └── runtime/                   # 按需生成，Git 忽略
+│   └── runtime/                  # 运行数据，Git 忽略
 └── faintocr-demo/
-    ├── README.md
-    └── main.py
-packages/
-└── ia_learning_core/
-    ├── README.md
-    ├── __init__.py                # 提示词定位与包入口
-    ├── core.py                    # 标准库实现的请求/解析核心
-    ├── view.py                    # 依赖 PySide6 的标注视图
-    └── prompts/
-        ├── annotation.txt
-        └── explanation.txt
-tests/
-├── check_rapidocr.py
-├── check_faintocr.py
-├── test_credentials.py
-├── test_demo.py
-├── test_packaging.py
-├── test_faintocr_runtime.py
-├── test_faintocr_compatibility.py
-└── test_prompt_files.py
-.github/workflows/ci.yml             # ruff + 单元测试
-pyproject.toml                       # 包元数据、可选依赖（extras）、ruff 配置
-requirements.txt                     # 完整环境快照（OCR + Demo）
-requirements-demo.txt                # Demo 的最小直接依赖
-requirements-faintocr.txt            # FaintOCR 的最小直接依赖
-requirements-dev.txt                 # 开发工具（ruff）
-deepseek_api_key.json                # 本地配置，Git 忽略
+    ├── main.py                   # 输入、请求预览和调试主窗口
+    ├── prompt_editor.py          # 仅 Demo 提供
+    ├── diagnostics.py            # JSON 高亮和错误定位
+    └── demo_data.py              # 离线示例
+packages/ia_learning_core/
+├── __init__.py                   # 应用版本和资源路径
+├── core.py                       # 请求、流式解析及过期响应隔离
+├── settings.py                   # 模型及提示词读取
+├── session.py                    # 对话历史
+├── controller.py                 # 两个入口共用的学习调度
+├── view.py                       # 排版、绘制、悬停及命中检测
+├── subtitle.py                   # 标注选择、滚动和浮窗联动
+├── explanations.py               # 速览、详解与追问
+└── prompts/                      # annotation / explanation / detail / followup
+tests/                            # 单元测试和集成检查
+hover-isolation/                  # 历史动画实验及固定快照
 ```
 
-FaintOCR 与 Demo 是两个独立应用。公共包包含学习核心、标注视图和固定提示词资源；提示词编辑器内联在 Demo 入口内。5.4.3 仅作为外部原始对照基线，不是公共包调用方，也不保存在当前仓库。`ia_` 是 IA 命名空间前缀，不代表版本。`ia_learning_core` 已是可安装包（`pyproject.toml`，extras：`demo` / `faintocr` / `dev`）；`requirements.txt` 是完整环境快照，`requirements-demo.txt` 与 `requirements-faintocr.txt` 只列各应用的直接依赖。`tests/check_rapidocr.py` 是环境自检入口，`tests/test_prompt_files.py` 与 `tests/test_packaging.py` 是回归单测。
+后续调整标注、悬停、解释、提示词和对话行为时，修改 [ia_learning_core](packages/ia_learning_core/README.md)，再运行两端的回归测试。两个入口各自保存会话和窗口状态。使用可编辑安装开发，重启入口即可加载代码更新。发布时从同一提交构建应用和 wheel，已安装的程序需随发行版本升级。
 
 ## 运行
 
@@ -57,8 +53,6 @@ FaintOCR 与 Demo 是两个独立应用。公共包包含学习核心、标注�
 ```powershell
 .venv\Scripts\python.exe -m pip install -e .
 ```
-
-5.4.3 作为外部对照文件，不作为当前环境的运行入口。具体依赖见项目 README.md。导入和资源路径均相对于源码定位，不依赖终端工作目录。
 
 ## Python 环境
 
@@ -117,7 +111,7 @@ $env:UV_PYTHON_INSTALL_DIR = "$PWD\.python"
 
 ## DeepSeek API Key
 
-在仓库根目录的 `deepseek_api_key.json` 中填写：
+正式版关闭学习时无需密钥。启用后可在「英语学习」中填写仅本次有效的密钥，留空时按下文顺序读取本地配置。也可以在仓库根目录新建 `deepseek_api_key.json`。
 
 ```json
 {
@@ -139,49 +133,37 @@ $env:UV_PYTHON_INSTALL_DIR = "$PWD\.python"
 
 核心调用接口为 `annotate(source, prompt, model, key=None)` 和 `explain(number, prompt, model, key=None)`（`key` 为仅限关键字参数）；测试可通过 `LearningCore(config_path=...)` 指定临时配置，避免接触真实密钥。
 
-无需切换目录即可启动 Demo：
-
-```powershell
-& "D:\IA\IA-Python-Workspace\.venv\Scripts\python.exe" "D:\IA\IA-Python-Workspace\projects\faintocr-demo\main.py"
-```
-
 ## 提示词
 
-Demo 通过 `ia_learning_core.prompt_path()` 取 `annotation.txt`、`explanation.txt`、`detail.txt` 与 `followup.txt`，不扫描目录、不解析文件名版本、不自动选择兼容版本。加载失败会在编辑器中显示具体错误，不会回退到其他文件。
+两个入口通过 `ia_learning_core.prompt_path()` 取 `annotation.txt`、`explanation.txt`、`detail.txt` 与 `followup.txt`，不扫描目录、不解析文件名版本、不自动选择兼容版本。加载失败会在编辑器中显示具体错误，不会回退到其他文件。
 
 提示词位置按运行方式解析（`ia_learning_core.prompt_dir()`）：
 
 - `IA_PROMPT_DIR` 环境变量优先；
 - 源码检出（包目录旁有 `.git`）返回包内 `prompts/`，与 Git 版本历史一致；
-- 安装后的包（例如 wheel）返回用户配置目录 `%APPDATA%\IA\ia-learning-core\prompts\`，首次使用时从包内默认值复制，之后编辑的是用户副本。
+- 安装后的包（例如 wheel）返回用户配置目录 `%APPDATA%\IA\ia-learning-core\prompts\`，首次使用时从包内默认值复制。升级仅更新与上次默认值一致的副本，保留用户改动及无法确认来源的旧文件。
 
-界面保留编辑、保存、重新加载和未保存修改提醒。请求使用当前编辑内容；保存更新当前提示词文件，检测到外部修改时拒绝覆盖。重新加载有未保存修改时需要确认。源码检出时的修改历史由 Git 记录；提示词内容应与解析器协议保持一致。
+Demo 支持编辑、保存、重新加载和未保存修改提醒。Demo 请求使用编辑区草稿，正式版下次请求读取对应的已保存文件。若需让两个安装环境共用自定义提示词，可将 `IA_PROMPT_DIR` 指向同一目录。
 
 ## 命名与 Git
 
 - Python 文件使用小写下划线命名，入口统一为 `main.py`。
 - 文档统一为 `README.md`，提示词按用途命名，不在文件名中编码版本和来源。
 - 项目目录使用小写连字符，Python 包使用小写下划线。
-- 当前应用入口直接放在项目根目录，5.4.3 使用外部对照文件。后续版本通过 Git 提交与发布标签记录。
+- 两个入口独立，5.4.3 固定快照仅作回归对照。
 - `.gitignore` 排除虚拟环境、缓存、密钥配置和运行数据；不忽略提示词。
-
-Git 分支为 `main`，已建立提交历史；尚未设置远程仓库。公共包已是可安装包：`pyproject.toml` 声明包目录、包数据（两个提示词）与 `demo` / `faintocr` / `dev` 三个 extras，`pip install -e .` 后入口与测试直接 `import ia_learning_core`；构建的 wheel 中包含两个提示词资源。
 
 ## 验证
 
-对照检查默认读取本机 `D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py`；其他机器（如 CI）可用环境变量指定，文件不存在时仅跳过对照检查，其余检查继续：
+在仓库根目录运行以下检查。单元测试使用 Qt 离屏窗口与模拟 DeepSeek 响应。5.4.3 对照测试默认从 `hover-isolation/snapshots/old.py` 提取原始逻辑，可用 `FAINTOCR_REFERENCE_PATH` 指向另一份对照源码。CI 运行 Ruff 和单元测试。
 
 ```powershell
-$env:FAINTOCR_REFERENCE_PATH = "D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py"
+.venv\Scripts\ruff.exe check .
+.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+.venv\Scripts\python.exe -B tests/check_faintocr.py
 ```
 
-两条检查，互不干扰：
-
-- 回归单测：`.venv\Scripts\python.exe -B -m unittest discover -s tests -v`，共 51 项检查（含 FaintOCR 路径/文件 I/O 的 7 项、接口兼容性的 6 项、打包约束的 6 项）：密钥解析优先级（界面密钥、环境变量、用户配置、仓库根目录）与无效配置提示，固定提示词加载与保存保护、提示词目录覆盖与用户副本、5.4.3 对照解析及请求协议、真实 Qt 离屏启动与绘制、6 个离线标注的选择、错误恢复，模拟标注/解释请求、缓存和失败处理，以及 extras 与 requirements 文件的一致性、`core.py` 只依赖标准库、入口优先使用已安装包。均已在 Python 3.14.10 + PySide6-Essentials 6.12.0 下通过，不调用真实 API。
-- 环境自检：`.venv\Scripts\python.exe tests\check_rapidocr.py`，渲染中英文图片并真实调用 RapidOCR，首次运行需下载约 30 MB 模型。
-- 代码检查：`.venv\Scripts\ruff.exe check .`（规则见 `pyproject.toml`），CI 配置见 `.github/workflows/ci.yml`。
-
-在 DSH 沙箱等受限环境中，`tempfile` 以 0o700 创建的临时目录拿不到工作区写权限，涉及临时目录的用例会报 `PermissionError [WinError 5]`；这属于环境限制，请在普通终端或 CI 中运行单测。测试已对临时目录清理使用 `ignore_cleanup_errors=True`，清理阶段不会因此报错；环境自检在本环境通过。
+最后一项用生成的图片实际调用 RapidOCR，检查后台识别、字幕输出、测试词库匹配、英文标注、双击详解和退出保存。DeepSeek 使用本地模拟响应。模型缺失时可能联网下载。要单独运行两端学习功能的一致性和连续字幕测试，可使用 `-m unittest discover -s tests -p test_faintocr_learning.py`。
 
 ## 文件来源
 
@@ -190,13 +172,13 @@ $env:FAINTOCR_REFERENCE_PATH = "D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py"
 | 当前路径 | 原文件 / 来源 |
 | --- | --- |
 | `projects/faintocr/main.py` | `4.2.2.py`，FaintOCR 4.2.2 主应用 |
-| 外部对照（不入库） | `D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py` |
+| 5.4.3 对照快照来源 | `D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py` |
 | `projects/faintocr-demo/main.py` | `Demo 5.5.0.py`，采用共享 core/view 的独立应用 |
 | `packages/ia_learning_core/core.py` | `core.py`，从 Demo 拆分的学习核心 |
 | `packages/ia_learning_core/view.py` | `view.py`，从 Demo 拆分的 Qt 标注视图 |
 | `packages/ia_learning_core/prompts/annotation.txt` | `An_Demo 5.4.3_03.txt`，标注提示词，正文保持原样 |
 | `packages/ia_learning_core/prompts/explanation.txt` | `Ex_Demo 5.4.2_01.txt`，解释提示词，正文保持原样 |
-| `tests/test_demo.py` | 5.5.0 真实 Qt 与对照回归检查；提示词编辑器现位于 5.5.0 入口，已移除公共 `prompt_editor.py` |
+| `tests/test_demo.py` | Demo 真实 Qt 与对照回归检查 |
 | `packages/ia_learning_core/__init__.py` | 整理时新增的包入口；本轮加入提示词目录解析（`prompt_dir` / `prompt_path`） |
 | `tests/test_credentials.py` | 本地密钥读取及错误处理的回归检查；本轮补充密钥优先级用例 |
 | `tests/test_prompt_files.py` | 固定提示词加载与保存逻辑的回归检查；本轮补充提示词目录覆盖用例 |
@@ -207,8 +189,6 @@ $env:FAINTOCR_REFERENCE_PATH = "D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py"
 | `.github/workflows/ci.yml` | 本轮新增，ruff 与单元测试的持续集成 |
 | `scripts/check_rapidocr.py` | 本次新增，渲染测试图并调用引擎的环境自检（现位于 `tests/check_rapidocr.py`） |
 | `.gitignore`、各级 `README.md` | 整理时新增或更新；根文档原名为 `README.MD` |
-
-5.4.3 使用外部原始对照文件，不跟随公共包改动。5.5.0 是真实调用方，其提示词编辑器属于应用界面，直接加载固定提示词。外部实际文件名为 `Demo 5.4.3.py`，而非 `5.4.3.py`。
 
 ## 原源码头部记录
 
@@ -367,6 +347,10 @@ $env:FAINTOCR_REFERENCE_PATH = "D:\IA\OCR\FaintOCR\Codeia\5.x\Demo 5.4.3.py"
 # - 高亮按字段路径与转义位置映射；编辑返回文本后须重新应用，避免跳到过期位置。
 """FaintOCR Demo 5.4.3. Run with the project .venv Python (PySide6)."""
 ```
+
+### FaintOCR 与 Demo 6.2.0
+
+两个入口共用学习控制器、字幕交互、解释面板和四套提示词。正式版增加关闭、手动学习和自动学习三种模式。Demo 继续负责提示词试验和离线调试。
 
 ### FaintOCR Demo 6.1.1
 
