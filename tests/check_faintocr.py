@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 from unittest.mock import patch
 
@@ -250,6 +251,22 @@ def main():
                                                  'width': 16, 'height': 16})
                             assert np.asarray(shot).shape == (16, 16, 4)
                         print('PASS: native MSS capture (not saved)')
+                    # Start real inference and quit without waiting for the GUI callback.
+                    started = threading.Event()
+                    infer = module.OCRWorker.run_rapidocr
+                    def tracked_inference(*args, **kwargs):
+                        started.set()
+                        return infer(*args, **kwargs)
+
+                    finished.clear()
+                    with patch.object(module.OCRWorker, 'run_rapidocr', tracked_inference):
+                        assert ui.controller.request_ocr_image(bgr)
+                        assert started.wait(5)
+                        ui.cleanup()
+                    assert ui.controller.task_manager.thread_pool.activeThreadCount() == 0
+                    app.processEvents()
+                    assert not finished, 'Late OCR result after cleanup'
+                    print('PASS: shutdown during real OCR inference')
             finally:
                 ui.cleanup()
                 for widget in app.topLevelWidgets():

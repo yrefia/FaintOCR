@@ -547,6 +547,51 @@ class LearningIntegrationTests(unittest.TestCase):
         self.assertFalse(self.adapter.widget._card_pointer.timer.isActive())
         self.assertFalse(self.adapter.controller.poll_timer.isActive())
 
+    def test_shutdown_drains_running_ocr_and_drops_waiting_and_late_results(self):
+        controller = self.ui.controller
+        manager = controller.task_manager
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        started, finished = threading.Event(), threading.Event()
+        results = []
+        manager.task_completed.connect(lambda *args: results.append(args))
+
+        def recognize(*args):
+            started.set()
+            manager.stopping.wait(3)
+            finished.set()
+            return 'late result'
+
+        with patch.object(ocr.OCRWorker, 'run_rapidocr', side_effect=recognize) as infer:
+            try:
+                self.assertTrue(controller.request_ocr_image(image))
+                self.assertTrue(started.wait(2))
+                self.assertTrue(controller.request_ocr_image(image))
+                self.assertEqual(len(manager.task_queue), 1)
+                self.ui.cleanup()
+                self.assertTrue(finished.is_set(), 'cleanup returned before OCR finished')
+                self.assertFalse(controller.request_ocr_image(image))
+                self.app.processEvents()
+                self.assertEqual(manager.active_tasks, 0)
+                self.assertFalse(manager.task_queue)
+                self.assertFalse(results)
+                infer.assert_called_once()
+            finally:
+                manager.stopping.set()
+                manager.wait_for_completion()
+
+    def test_shutdown_ignores_completion_already_queued_for_gui(self):
+        manager = self.ui.controller.task_manager
+        results = []
+        manager.task_completed.connect(lambda *args: results.append(args))
+        with patch.object(ocr.OCRWorker, 'run_rapidocr', return_value=''):
+            self.assertTrue(self.ui.controller.request_ocr_image(np.zeros((100, 200, 3), dtype=np.uint8)))
+            self.assertTrue(manager.wait_for_completion())
+        self.assertEqual(manager.active_tasks, 1)
+        self.ui.cleanup()
+        self.app.processEvents()
+        self.assertFalse(results)
+        self.assertEqual(manager.active_tasks, 0)
+
     def test_worker_carries_language_and_original_output_through_matching(self):
         self.mode(1)
         matcher = ocr.TextMatcher()

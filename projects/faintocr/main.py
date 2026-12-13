@@ -2435,9 +2435,10 @@ class OCRWorker(QtCore.QRunnable):
         debug = QtCore.Signal(str)
         status = QtCore.Signal(str)
 
-    def __init__(self, task_data):
+    def __init__(self, task_data, stopping=None):
         super().__init__()
         self.task_data = task_data
+        self.stopping = stopping if stopping is not None else threading.Event()
         self.signals = self.Signals()
 
     @staticmethod
@@ -2605,6 +2606,18 @@ class OCRWorker(QtCore.QRunnable):
         return cropped_img, True
 
     def run(self):
+        if self.stopping.is_set():
+            return
+        success, result, status, allow_output, metrics = self._recognize()
+        # Emit once, outside the inference exception handler. A delivery
+        # failure must never trigger a second emit on the same QObject.
+        if not self.stopping.is_set():
+            self.signals.finished.emit(
+                success, result, status, allow_output, self.task_data.get("task_source", "manual"),
+                self.task_data.get("detect_session_id"), metrics
+            )
+
+    def _recognize(self):
         try:
             # --- 计时开始 ---
             t_start = time.perf_counter()
@@ -2712,12 +2725,8 @@ class OCRWorker(QtCore.QRunnable):
             )
             # --- 修改点 A: OCR 识别为空的处理 ---
             # 无论是 None (彻底没字) 还是 "" (被过滤空了)，对于 UI 来说都是“没识别到有效文本”
-            if not raw_text or raw_text.strip() == "":
-                self.signals.finished.emit(
-                    True, subtitle, I18n.get("status_no_text"), False, self.task_data.get("task_source", "manual"),
-                    self.task_data.get("detect_session_id"), perf_metrics
-                )
-                return
+            if self.stopping.is_set() or not raw_text or raw_text.strip() == "":
+                return True, subtitle, I18n.get("status_no_text"), False, perf_metrics
 
             # 获取分离的匹配结果
             text_original, text_translated, similarity = self.process_text_with_matching(
@@ -2733,19 +2742,11 @@ class OCRWorker(QtCore.QRunnable):
             if subtitle.matched:
                 perf_metrics["similarity"] = similarity
             allow_auto_output = subtitle.matched or match_mode == 0
-            self.signals.finished.emit(
-                True, subtitle, "", allow_auto_output, self.task_data.get("task_source", "manual"),
-                self.task_data.get("detect_session_id"), perf_metrics
-            )
+            return True, subtitle, "", allow_auto_output, perf_metrics
 
         except Exception as e:
-            # [关键修改] 自动记录报错堆栈，但仍发射信号通知UI
             logger.exception(I18n.get("log_ocr_fatal"))
-            # [修复] 接入 I18n 处理异常信息
-            self.signals.finished.emit(
-                False, I18n.get("status_ocr_error", str(e)), "", False, self.task_data.get("task_source", "manual"),
-                self.task_data.get("detect_session_id"), None
-            )
+            return False, I18n.get("status_ocr_error", str(e)), "", False, None
 
     def run_rapidocr(
             self, engine, img, game_key, source_lang, match_mode, crop_succeeded=False):
@@ -3101,7 +3102,8 @@ class OCRTaskManager(QtCore.QObject):
 
     def __init__(self, max_threads=1, max_queue_size=1):
         super().__init__()
-        self.thread_pool = QtCore.QThreadPool.globalInstance()
+        self.stopping = threading.Event()
+        self.thread_pool = QtCore.QThreadPool(self)
         self.thread_pool.setMaxThreadCount(max_threads)  # 限制最大并发线程数
         self.task_queue = []
         self.max_queue_size = max_queue_size
@@ -3111,6 +3113,8 @@ class OCRTaskManager(QtCore.QObject):
 
     def submit_task(self, task_data):
         """提交新任务，如果队列满则丢弃最旧的任务"""
+        if self.stopping.is_set():
+            return False
         if len(self.task_queue) >= self.max_queue_size:
             removed_task = self.task_queue.pop(0)
             logger.warning(I18n.get("log_queue_drop", len(self.task_queue)))
@@ -3124,13 +3128,14 @@ class OCRTaskManager(QtCore.QObject):
         submit_message = I18n.get("log_task_submit", len(self.task_queue), self.active_tasks)
         logger.info(submit_message)
         self._process_queue()
+        return True
 
     def _process_queue(self):
         """检查是否有空闲线程和待处理任务"""
         idle_threads = self.thread_pool.maxThreadCount() - self.active_tasks
         while idle_threads > 0 and self.task_queue:
             task_data = self.task_queue.pop(0)
-            worker = OCRWorker(task_data)
+            worker = OCRWorker(task_data, self.stopping)
             worker.signals.finished.connect(self._on_task_completed)
             worker.signals.debug.connect(self.task_debug)
             worker.signals.status.connect(self.task_status)
@@ -3142,9 +3147,11 @@ class OCRTaskManager(QtCore.QObject):
     def _on_task_completed(self, is_success, main_text, status_info, allow_auto_output, task_source,
                            detect_session_id, perf_metrics):
         """任务完成后的回调"""
+        # A completion may already be queued in the GUI thread at shutdown.
+        if self.stopping.is_set():
+            return
         self.active_tasks -= 1
         self.total_completed += 1
-        # 转发 4 个参数给主窗口
         self.task_completed.emit(
             is_success, main_text, status_info, allow_auto_output, task_source, detect_session_id, perf_metrics
         )
@@ -3166,7 +3173,13 @@ class OCRTaskManager(QtCore.QObject):
     def wait_for_completion(self, timeout=5000):
         return self.thread_pool.waitForDone(timeout)
 
-    # 在 OCRTaskManager 类中添加
+    def shutdown(self):
+        """停止接收任务，在 Qt 释放信号对象和词库前等待本地推理结束。"""
+        self.stopping.set()
+        self.cancel_all()
+        self.wait_for_completion(-1)
+        self.active_tasks = 0
+
     def cancel_all(self):
         """清空等待队列，并尝试移除线程池中未开始的任务"""
         queue_len = len(self.task_queue)
@@ -3383,8 +3396,7 @@ class OCRController(QtCore.QObject):
             'subtitle_generation': self.subtitle_generation,
             'task_source': task_source,
         }
-        self.task_manager.submit_task(task_data)
-        return True
+        return self.task_manager.submit_task(task_data)
 
     def request_ocr_image(self, img_cv, task_source="manual", detect_session_id=None, change_detected_at=None):
         if self.ocr_engine_std is None or self.ocr_engine_light is None:
@@ -3409,8 +3421,7 @@ class OCRController(QtCore.QObject):
                 time.perf_counter() - change_detected_at if change_detected_at is not None else None
             ),
         }
-        self.task_manager.submit_task(task_data)
-        return True
+        return self.task_manager.submit_task(task_data)
 
     def _build_detect_config(self, region, frequency, sensitivity):
         detect = Config.OCR["DETECT"]
@@ -3670,8 +3681,8 @@ class OCRController(QtCore.QObject):
     def cleanup(self):
         """清理资源"""
         self.stop_detection()
-        self.task_manager.cancel_all()
         self.auto_load_timer.stop()
+        self.task_manager.shutdown()
         self.text_matcher.clear_cache()
         self._stop_previous_worker()
 
