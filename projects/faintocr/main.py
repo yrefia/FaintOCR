@@ -297,6 +297,11 @@ class I18n:
             "learn_ready": "已标注 {} 项 · 单击速览，双击详解",
             "learn_missing_key": "请在本地配置文件中填写 API Key 并重启程序。",
             "ui_interface_language": "界面语言",
+            "ui_capture_mode": "截图隐身",
+            "ui_capture_always": "始终隐身",
+            "ui_capture_ocr": "仅 OCR 截图时",
+            "ui_capture_off": "关闭",
+            "ui_capture_hint": "选「仅 OCR 截图时」可在普通截图中保留字幕。关闭隐身可能干扰识别。",
             "ui_subtitle_font_size": "字幕字号",
             "ui_manual": "手动",
             "ui_auto": "自动",
@@ -590,6 +595,11 @@ class I18n:
             "learn_ready": "{} items · Click to preview, double-click for details",
             "learn_missing_key": "Set the API key in the local configuration file and restart.",
             "ui_interface_language": "Interface Language",
+            "ui_capture_mode": "Hide from screenshots",
+            "ui_capture_always": "Always",
+            "ui_capture_ocr": "During OCR capture",
+            "ui_capture_off": "Off",
+            "ui_capture_hint": "Choose “During OCR capture” to keep subtitles in ordinary screenshots. Turning hiding off may interfere with OCR.",
             "ui_subtitle_font_size": "Subtitle Font Size",
             "ui_manual": "Manual",
             "ui_auto": "Auto",
@@ -906,8 +916,10 @@ class Config:
             },
         },
     }
+    CAPTURE_MODES = ("always", "ocr", "off")
     DEFAULTS = {
         "interface_language": "zh_CN",
+        "capture_mode": "always",
         "game": "Genshin Impact",
         "ocr_mode": 0,
         "auto_ocr_enabled": False,
@@ -1027,6 +1039,7 @@ class UserConfigManager:
             "config_version": cls.CONFIG_VERSION,
             "ui": {
                 "interface_language": Config.DEFAULTS["interface_language"],
+                "capture_mode": Config.DEFAULTS["capture_mode"],
             },
             "ocr": {
                 "mode": Config.DEFAULTS["ocr_mode"],
@@ -1103,6 +1116,9 @@ class UserConfigManager:
             language = raw_ui.get("interface_language")
             if language in I18n.TEXT:
                 config["ui"]["interface_language"] = language
+            mode = raw_ui.get("capture_mode")
+            if mode in Config.CAPTURE_MODES:
+                config["ui"]["capture_mode"] = mode
 
         if isinstance(raw_ocr, dict):
             config["ocr"]["mode"] = cls._choice(raw_ocr.get("mode"), (0, 1, 2), config["ocr"]["mode"])
@@ -2236,8 +2252,9 @@ class DetectorWorker(QtCore.QObject):
     triggered = QtCore.Signal(float, np.ndarray, int, object)
     start_failed = QtCore.Signal(str, int)
 
-    def __init__(self, initial_config, session_id):
+    def __init__(self, initial_config, session_id, capture):
         super().__init__()
+        self.capture = capture
         self.config = initial_config
         self.session_id = session_id
         self.compiled_rules = compile_detect_rules(initial_config.rules)
@@ -2257,7 +2274,7 @@ class DetectorWorker(QtCore.QObject):
         self._mask_buffer = np.zeros((h, w), dtype=np.uint8)
 
     def _capture(self, compare_mask=None):
-        bgra = np.array(self._sct.grab(self._monitor))
+        bgra = np.array(self.capture.grab(self._sct, self._monitor))
         rgb = cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB)
         fill_detect_mask(rgb, self.compiled_rules, self._mask_buffer)
         if self.config.debug and compare_mask is not None and self.config.debug_dir:
@@ -3195,6 +3212,7 @@ class OCRController(QtCore.QObject):
     def __init__(self):
         super().__init__()
         # --- 业务状态 ---
+        self.capture = CaptureExclusion()
         self.current_game = Config.DEFAULTS["game"]
         self.source_lang = Config.DEFAULTS["source_lang"]
         self.target_lang = Config.DEFAULTS["target_lang"]
@@ -3343,7 +3361,7 @@ class OCRController(QtCore.QObject):
         # === [核心修改] 立即在主线程完成截图，锁死当前画面 ===
         try:
             with mss.MSS() as sct:
-                sct_img = sct.grab(monitor)
+                sct_img = self.capture.grab(sct, monitor)
                 img_np = np.array(sct_img)
                 img_cv = cv2.cvtColor(img_np, cv2.COLOR_BGRA2BGR)
         except Exception as e:
@@ -3417,7 +3435,7 @@ class OCRController(QtCore.QObject):
         self.detect_pending_tasks = 0
         self.detect_thread = QtCore.QThread()
         self.detect_worker = DetectorWorker(
-            self._build_detect_config(region, frequency, sensitivity), self.detect_session_id
+            self._build_detect_config(region, frequency, sensitivity), self.detect_session_id, self.capture
         )
         self.detect_worker.moveToThread(self.detect_thread)
         self.detect_start_signal.connect(self.detect_worker.start_work)
@@ -3799,25 +3817,23 @@ def capture_window_id(widget):
     return int(widget.windowHandle().winId())
 
 
-def apply_capture_exclusion(widget, label):
-    """Keep floating UI out of Windows screen captures used by OCR."""
-    if sys.platform != "win32" or QApplication.platformName() != "windows":
-        return None
+def apply_capture_exclusion(hwnd, label, enabled):
+    """Use only native handles here, as detection runs outside the Qt UI thread."""
     try:
-        hwnd = capture_window_id(widget)
         user32 = ctypes.windll.user32
-        display_affinity_exclude = 0x00000011
-        get_window_exstyle = -20
-        layered_style = 0x00080000
-        current_style = user32.GetWindowLongW(hwnd, get_window_exstyle)
-        has_layered_style = bool(current_style & layered_style)
-        if has_layered_style:
-            user32.SetWindowLongW(hwnd, get_window_exstyle, current_style & ~layered_style)
-        result = user32.SetWindowDisplayAffinity(
-            wintypes.HWND(hwnd), wintypes.DWORD(display_affinity_exclude)
-        )
-        if has_layered_style:
-            user32.SetWindowLongW(hwnd, get_window_exstyle, current_style)
+        handle = wintypes.HWND(hwnd)
+        affinity = wintypes.DWORD(0x11 if enabled else 0)  # WDA_EXCLUDEFROMCAPTURE / WDA_NONE
+        result = user32.SetWindowDisplayAffinity(handle, affinity)
+        # Only retry with the legacy layered-window workaround on the UI thread.
+        # Changing styles on every detector frame can cause flicker and sends window messages.
+        if not result and threading.current_thread() is threading.main_thread():
+            style = user32.GetWindowLongW(handle, -20)
+            if style & 0x00080000:
+                user32.SetWindowLongW(handle, -20, style & ~0x00080000)
+                try:
+                    result = user32.SetWindowDisplayAffinity(handle, affinity)
+                finally:
+                    user32.SetWindowLongW(handle, -20, style)
         if not result:
             message = I18n.get("log_capture_exclusion_failed", label)
             logger.warning(message)
@@ -3827,6 +3843,60 @@ def apply_capture_exclusion(widget, label):
         logger.warning(message)
         return message
     return None
+
+
+class CaptureExclusion:
+    """Serialize window registration, mode switches and the short native grab."""
+
+    def __init__(self):
+        self.mode = Config.DEFAULTS["capture_mode"]
+        self._windows = {}
+        self._lock = threading.Lock()
+
+    def register(self, widget, label):
+        if sys.platform != "win32" or QApplication.platformName() != "windows":
+            return
+        hwnd = capture_window_id(widget)
+        with self._lock:
+            self._windows[label] = hwnd
+            if self.mode == "always":
+                apply_capture_exclusion(hwnd, label, True)
+
+    def set_mode(self, mode):
+        with self._lock:
+            self.mode = mode
+            for label, hwnd in self._windows.items():
+                apply_capture_exclusion(hwnd, label, mode == "always")
+
+    @staticmethod
+    def _overlaps(hwnd, monitor):
+        user32 = ctypes.windll.user32
+        handle = wintypes.HWND(hwnd)
+        if not user32.IsWindowVisible(handle):
+            return False
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(handle, ctypes.byref(rect)):
+            return True
+        x, y = monitor["left"], monitor["top"]
+        return (rect.left < x + monitor["width"] and rect.right > x
+                and rect.top < y + monitor["height"] and rect.bottom > y)
+
+    def grab(self, sct, monitor):
+        with self._lock:
+            if self.mode != "ocr":
+                return sct.grab(monitor)
+            hidden = []
+            try:
+                for label, hwnd in self._windows.items():
+                    if self._overlaps(hwnd, monitor):
+                        error = apply_capture_exclusion(hwnd, label, True)
+                        if error:
+                            raise RuntimeError(error)
+                        hidden.append((hwnd, label))
+                return sct.grab(monitor)
+            finally:
+                for hwnd, label in hidden:
+                    apply_capture_exclusion(hwnd, label, False)
 
 
 def color(value: str, alpha: int | None = None) -> QColor:
@@ -4397,9 +4467,19 @@ class FloatingBall(SoftWidget):
                 color: #ffffff;
             }
         """)
+        if self.settings_window is not None:
+            combo = self.settings_window.capture_mode
+            modes = menu.addMenu(I18n.get("ui_capture_mode"))
+            for index in range(combo.count()):
+                action = modes.addAction(combo.itemText(index))
+                action.setCheckable(True)
+                action.setChecked(index == combo.currentIndex())
+                action.triggered.connect(lambda checked, i=index: combo.setCurrentIndex(i))
+            menu.addSeparator()
         exit_action = menu.addAction(I18n.get("ui_exit_program"))
         exit_action.triggered.connect(QApplication.instance().quit)
         menu.exec(event.globalPos())
+        menu.deleteLater()
         event.accept()
 
     def leaveEvent(self, event):
@@ -6453,6 +6533,7 @@ class SettingsWindow(SoftWidget):
         profile = Config.personalization_default(game, source_lang)
         return {
             "interface_language": config["ui"]["interface_language"],
+            "capture_mode": config["ui"]["capture_mode"],
             "learning": config["learning"],
             "ocr_mode": config["ocr"]["mode"],
             "auto_frequency_per_4s": config["ocr"]["auto_frequency_per_4s"],
@@ -6491,6 +6572,7 @@ class SettingsWindow(SoftWidget):
             self.auto_save,
             self.subtitle_font_size,
             self.interface_language,
+            self.capture_mode,
             self.learning_mode,
             self.learning_model,
             *self.learning_layers.values(),
@@ -6500,6 +6582,7 @@ class SettingsWindow(SoftWidget):
             self.interface_language.setCurrentIndex(
                 self.interface_language.findData(self.initial_value("interface_language"))
             )
+        self.capture_mode.setCurrentIndex(self.capture_mode.findData(self.initial_value("capture_mode")))
         self.apply_learning_settings()
         self.run_mode.setValue(self.initial_value("ocr_mode"))
         self.run_params.setCurrentIndex(self.initial_value("ocr_mode"))
@@ -6645,6 +6728,22 @@ class SettingsWindow(SoftWidget):
         language_row.addStretch()
         language_row.addWidget(self.interface_language)
         layout.addLayout(language_row)
+        capture_row = QtWidgets.QHBoxLayout()
+        capture_label = QtWidgets.QLabel(I18n.get("ui_capture_mode"))
+        capture_label.setProperty("i18nKey", "ui_capture_mode")
+        self.capture_mode = self.combo_box([])
+        for mode in Config.CAPTURE_MODES:
+            self.capture_mode.addItem(I18n.get("ui_capture_" + mode), mode)
+        self.capture_mode.setCurrentIndex(self.capture_mode.findData(self.initial_value("capture_mode")))
+        capture_row.addWidget(capture_label)
+        capture_row.addStretch()
+        capture_row.addWidget(self.capture_mode)
+        layout.addLayout(capture_row)
+        hint = QtWidgets.QLabel(I18n.get("ui_capture_hint"))
+        hint.setProperty("i18nKey", "ui_capture_hint")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         font_min, font_max = Config.UI_RANGES["subtitle_font_size"]
         font_size, self.subtitle_font_size = self.labeled_slider(
             "ui_subtitle_font_size",
@@ -7059,6 +7158,8 @@ class SettingsWindow(SoftWidget):
             if hasattr(slider, "_value_formatter"):
                 slider._value_label.setText(slider._value_formatter(slider.value()))
         self.learning_key.set_language(I18n.current_lang == "en_US")
+        for index, mode in enumerate(Config.CAPTURE_MODES):
+            self.capture_mode.setItemText(index, I18n.get("ui_capture_" + mode))
         for index, key in enumerate(self.LEARNING_MODES):
             self.learning_mode.setItemText(index, I18n.get(key))
         for name, check in self.learning_layers.items():
@@ -7316,6 +7417,7 @@ class FaintOCRApplication(QtCore.QObject):
         self.user_config = UserConfigManager.load()
         I18n.current_lang = self.user_config["ui"]["interface_language"]
         self.controller = OCRController()
+        self.controller.capture.set_mode(self.user_config["ui"]["capture_mode"])
         self.apply_user_config_to_controller()
         ocr_config = self.user_config["ocr"]
         output_config = self.user_config["output"]
@@ -7325,6 +7427,7 @@ class FaintOCRApplication(QtCore.QObject):
         self.subtitle = SubtitleWindow(floating=True)
         self.settings = SettingsWindow({
             "interface_language": self.user_config["ui"]["interface_language"],
+            "capture_mode": self.user_config["ui"]["capture_mode"],
             "learning": self.user_config["learning"],
             "ocr_mode": ocr_config["mode"],
             "auto_frequency_per_4s": ocr_config["auto_frequency_per_4s"],
@@ -7341,7 +7444,7 @@ class FaintOCRApplication(QtCore.QObject):
             "auto_save": output_config["auto_save"],
             "subtitle_font_size": subtitle_config["font_size"],
         })
-        self.learning = LearningAdapter(self.subtitle, self.settings, I18n.get, apply_capture_exclusion)
+        self.learning = LearningAdapter(self.subtitle, self.settings, I18n.get, self.controller.capture.register)
         self.subtitle.learning = self.learning
         self.ball.settings_window = self.settings
 
@@ -7434,6 +7537,7 @@ class FaintOCRApplication(QtCore.QObject):
         self.learning.set_mode(LearningAdapter.OFF)
         self.invalidate_learning()
         self.settings.apply_state(default_state, preserve_interface_language=True)
+        self.controller.capture.set_mode(default_state["capture_mode"])
         self.update_subtitle_context()
         self.subtitle.update_match_mode(self.controller.match_mode)
         self.ball.ocr_momentary = self.ocr_mode == 0
@@ -7483,6 +7587,9 @@ class FaintOCRApplication(QtCore.QObject):
             check.toggled.connect(self.learning.set_layers)
         self.settings.subtitleFontSizeChanged.connect(self.set_subtitle_font_size)
         self.settings.interfaceLanguageChanged.connect(self.set_interface_language)
+        self.settings.capture_mode.currentIndexChanged.connect(
+            lambda: self.controller.capture.set_mode(self.settings.capture_mode.currentData())
+        )
         self.settings.resetDefaultsRequested.connect(self.restore_default_settings)
 
         self.controller.ocr_result_signal.connect(self.handle_ocr_result)
@@ -7570,7 +7677,7 @@ class FaintOCRApplication(QtCore.QObject):
                 (self.subtitle, "Subtitle"),
                 (self.settings, "Settings"),
         ):
-            apply_capture_exclusion(widget, label)
+            self.controller.capture.register(widget, label)
         QTimer.singleShot(500, self.maybe_show_tutorial)
 
     def tutorial_state(self):
@@ -8127,6 +8234,7 @@ class FaintOCRApplication(QtCore.QObject):
             "config_version": UserConfigManager.CONFIG_VERSION,
             "ui": {
                 "interface_language": I18n.current_lang,
+                "capture_mode": self.controller.capture.mode,
             },
             "ocr": {
                 "mode": self.ocr_mode,

@@ -15,6 +15,46 @@ import time
 from unittest.mock import patch
 
 
+def check_capture_modes(module, ui):
+    """Compare ordinary MSS and OCR pixels on a known background under the real subtitle."""
+    from concurrent.futures import ThreadPoolExecutor
+    from PySide6.QtCore import Qt, QPoint
+    from PySide6.QtTest import QTest
+
+    combo = ui.settings.capture_mode
+    point = ui.subtitle.mapToGlobal(QPoint(60, 60))
+    scale = ui.subtitle.devicePixelRatioF()
+    region = dict(left=round(point.x() * scale), top=round(point.y() * scale), width=16, height=16)
+    background = module.QWidget(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+    background.setStyleSheet('background: #33cc44')
+    background.setGeometry(point.x() - 30, point.y() - 30, 80, 80)
+    background.show()
+    ui.subtitle.raise_()
+    QTest.qWait(200)
+
+    def sample():
+        with module.mss.MSS() as sct:
+            ordinary = sct.grab(region).pixel(0, 0)
+            ocr = ui.controller.capture.grab(sct, region).pixel(0, 0)
+            after = sct.grab(region).pixel(0, 0)
+        return ordinary, ocr, after
+
+    try:
+        green = (51, 204, 68)
+        assert sample() == (green, green, green), 'Always mode did not exclude the subtitle'
+        combo.setCurrentIndex(combo.findData('off'))
+        visible, ocr, after = sample()
+        assert visible != green and visible == ocr == after, 'Off mode did not restore the subtitle'
+        combo.setCurrentIndex(combo.findData('ocr'))
+        assert sample() == (visible, green, visible), 'Temporary exclusion failed on the main thread'
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(sample).result() == (visible, green, visible), 'Temporary exclusion failed in worker'
+        print('PASS: ordinary and OCR capture pixels before, during and after exclusion')
+    finally:
+        combo.setCurrentIndex(combo.findData('always'))
+        background.close()
+
+
 def check_learning(ui, app, image, recognized, finished):
     """Real OCR + matcher + Qt, with a deterministic local model stand-in."""
     from PySide6.QtCore import Qt
@@ -51,7 +91,7 @@ def check_learning(ui, app, image, recognized, finished):
     adapter.controller.core.transport = transport
     widget = adapter.widget
 
-    def check_subtitle_surface():
+    def check_subtitle_surface(expected=0x11):
         # QWidget.grab() can look correct while Windows separately composites
         # a native child over the same pixels in the translucent parent.
         for child in (widget, widget.view, widget.panel_button, adapter.study_button):
@@ -60,11 +100,11 @@ def check_learning(ui, app, image, recognized, finished):
             import ctypes
             from ctypes import wintypes
 
-            for window in (ui.subtitle, widget.preview, widget.panel):
+            for window in (ui.ball, ui.settings, ui.subtitle, widget.preview, widget.panel):
                 hwnd = wintypes.HWND(int(window.windowHandle().winId()))
                 affinity = wintypes.DWORD()
                 assert ctypes.windll.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity))
-                assert affinity.value == 0x11, f'Capture exclusion missing: {type(window).__name__}'
+                assert affinity.value == expected, f'Wrong capture mode: {type(window).__name__}'
 
     finished.clear()
     assert ui.controller.request_ocr_image(image)
@@ -83,7 +123,9 @@ def check_learning(ui, app, image, recognized, finished):
     assert widget.panel.log.toPlainText() == '珍惜这一刻。'
     assert len(calls) == 2 and calls[-1]['english'] == english
     assert not widget.panel.grab().isNull()
-    check_subtitle_surface()
+    for mode in ('ocr', 'off', 'always'):
+        ui.settings.capture_mode.setCurrentIndex(ui.settings.capture_mode.findData(mode))
+        check_subtitle_surface(0x11 if mode == 'always' else 0)
     ui.settings.learning_mode.setCurrentIndex(0)
     assert widget.panel.isHidden() and ui.subtitle.subtitle_text.endswith(english)
     print('PASS: threaded OCR -> dictionary -> English annotation -> detail (mock DeepSeek)')
@@ -158,7 +200,9 @@ def main():
                     print('PASS: threaded OCR -> subtitle -> UTF-8 export')
                     with patch('urllib.request.urlopen', side_effect=AssertionError('Unexpected model request')):
                         check_learning(ui, app, bgr, text, finished)
-                    if args.capture:
+                    if args.capture and args.native:
+                        check_capture_modes(module, ui)
+                    elif args.capture:
                         with module.mss.MSS() as capture:
                             screen = capture.monitors[1]
                             shot = capture.grab({'left': screen['left'], 'top': screen['top'],

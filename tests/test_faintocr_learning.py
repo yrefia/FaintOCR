@@ -62,7 +62,7 @@ class LearningIntegrationTests(unittest.TestCase):
         self.patched(ocr, 'RapidOCR')
         self.patched(ocr.UserConfigManager, 'load', return_value=ocr.UserConfigManager.default_config())
         self.save = self.patched(ocr.UserConfigManager, 'save')
-        self.exclude = self.patched(ocr, 'apply_capture_exclusion')
+        self.exclude = self.patched(ocr.CaptureExclusion, 'register')
         self.key = self.patched(core, 'load_deepseek_api_key', return_value='local-test-key')
         self.http = self.patched(core.urllib.request, 'urlopen', side_effect=AssertionError('Unexpected network'))
         self.patched(ocr.requests, 'get', side_effect=AssertionError('Unexpected GitLab request'))
@@ -133,6 +133,49 @@ class LearningIntegrationTests(unittest.TestCase):
         self.assertFalse(self.adapter.delay.isActive())
         self.key.assert_not_called()
         self.assertFalse(self.host.grab().isNull())
+
+    def test_capture_mode_persists_and_resets(self):
+        capture = self.ui.controller.capture
+        combo = self.settings.capture_mode
+        self.assertEqual(capture.mode, 'always')
+        for mode in ('ocr', 'off', 'always', 'ocr'):
+            combo.setCurrentIndex(combo.findData(mode))
+            self.assertEqual(capture.mode, mode)
+            config = self.ui.create_user_config_snapshot()
+            self.assertEqual(ocr.UserConfigManager.validate(config)['ui']['capture_mode'], mode)
+        self.ui.set_interface_language('en_US')
+        self.assertEqual(combo.currentText(), 'During OCR capture')
+        self.ui.set_interface_language('zh_CN')
+        self.ui.restore_default_settings()
+        self.assertEqual(combo.currentData(), 'always')
+        self.assertEqual(capture.mode, 'always')
+        for ui in ({}, {'capture_mode': 'invalid'}):
+            self.assertEqual(ocr.UserConfigManager.validate({'ui': ui})['ui']['capture_mode'], 'always')
+
+    def test_ball_menu_and_settings_share_capture_mode(self):
+        ball = self.ui.ball
+        combo = self.settings.capture_mode
+        combo.setCurrentIndex(combo.findData('off'))
+
+        checked = []
+
+        def choose_mode():
+            menu = self.app.activePopupWidget()
+            try:
+                actions = menu.actions()[0].menu().actions()
+                checked.extend(a.isChecked() for a in actions)
+                actions[combo.findData('ocr')].trigger()
+            finally:
+                menu.close()
+
+        event = ocr.QtGui.QContextMenuEvent(
+            ocr.QtGui.QContextMenuEvent.Mouse, ball.ball_rect().center().toPoint(), ocr.QPoint(50, 50)
+        )
+        ocr.QTimer.singleShot(0, choose_mode)
+        ball.contextMenuEvent(event)
+        self.assertEqual(checked, [False, False, True])
+        self.assertEqual(combo.currentData(), 'ocr')
+        self.assertEqual(self.ui.controller.capture.mode, 'ocr')
 
     def test_capture_handles_keep_learning_text_on_the_subtitle_surface(self):
         # Use real Qt handles even on offscreen CI, without calling Win32.

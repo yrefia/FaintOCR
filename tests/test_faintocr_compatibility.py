@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 import numpy as np
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -74,6 +74,63 @@ class CompatibilityTests(unittest.TestCase):
         key, translation, score = matcher.match_text('Hello world', 1, 75)
         self.assertEqual(key, 'Hello world')
         self.assertIn('你好世界', translation)
+
+    def test_only_ocr_grabs_hide_overlapping_windows(self):
+        with patch.object(faintocr, 'RapidOCR'):
+            controller = faintocr.OCRController()
+        self.addCleanup(controller.cleanup)
+        capture = controller.capture
+        capture.set_mode('ocr')
+        capture._windows = {'Subtitle': 1, 'Settings': 2}
+        region = (10, 20, 3, 2)
+        config = controller._build_detect_config(region, 10, 50)
+        detector = faintocr.DetectorWorker(config, 1, capture)
+        events = Mock()
+        detector._sct = events.screen
+        events.screen.grab.return_value = np.zeros((2, 3, 4), dtype=np.uint8)
+        events.affinity.return_value = None
+        with patch.object(capture, '_overlaps', side_effect=lambda hwnd, _: hwnd == 1), \
+                patch.object(faintocr, 'apply_capture_exclusion', events.affinity), \
+                patch.object(faintocr.mss, 'MSS') as factory, \
+                patch.object(controller.task_manager, 'submit_task'):
+            factory.return_value.__enter__.return_value = events.screen
+            for source in ('manual', 'auto'):
+                self.assertTrue(controller.request_ocr(region, source))
+            detector._capture()
+            self.assertEqual(events.mock_calls, [
+                call.affinity(1, 'Subtitle', True),
+                call.screen.grab(detector._monitor),
+                call.affinity(1, 'Subtitle', False),
+            ] * 3)
+            for mode in ('always', 'off'):
+                events.reset_mock()
+                capture.set_mode(mode)
+                detector._capture()
+                self.assertEqual(events.mock_calls, [
+                    call.affinity(1, 'Subtitle', mode == 'always'),
+                    call.affinity(2, 'Settings', mode == 'always'),
+                    call.screen.grab(detector._monitor),
+                ])
+
+    def test_temporary_exclusion_restored_on_error(self):
+        capture = faintocr.CaptureExclusion()
+        capture.set_mode('ocr')
+        capture._windows = {'Subtitle': 1, 'LearningDetail': 2}
+        screen = Mock()
+        screen.grab.side_effect = OSError('capture failed')
+        with patch.object(capture, '_overlaps', return_value=True), \
+                patch.object(faintocr, 'apply_capture_exclusion', return_value=None) as affinity:
+            with self.assertRaises(OSError):
+                capture.grab(screen, {})
+            self.assertEqual(affinity.call_args_list, [
+                call(1, 'Subtitle', True), call(2, 'LearningDetail', True),
+                call(1, 'Subtitle', False), call(2, 'LearningDetail', False),
+            ])
+            affinity.side_effect = [None, 'exclusion failed', None]
+            with self.assertRaisesRegex(RuntimeError, 'exclusion failed'):
+                capture.grab(screen, {})
+            affinity.assert_called_with(1, 'Subtitle', False)
+            screen.grab.assert_called_once()
 
 
 if __name__ == '__main__':
