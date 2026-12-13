@@ -352,6 +352,11 @@ class DetailCard(EntryCard):
         self._anchor = None
         self._entry = None
 
+    def hasHeightForWidth(self):
+        # The layout still wraps text. Let the animation own the outer height:
+        # Windows otherwise raises short frames to the full layout's minimum.
+        return False
+
     def show_empty(self):
         self._entry = None
         self.accent = QColor('#cecce9')

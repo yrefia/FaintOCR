@@ -1,4 +1,5 @@
 """Streaming protocol and incremental session regression tests, without network."""
+import gc
 import io
 import json
 from pathlib import Path
@@ -6,6 +7,7 @@ import sys
 import time
 import threading
 import unittest
+import weakref
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packages'))
@@ -25,6 +27,29 @@ def publish(session, event):
 
 
 class StreamingTests(unittest.TestCase):
+    def test_parser_releases_each_snapshot_without_waiting_for_cyclic_gc(self):
+        class Snapshot(str):
+            pass
+
+        # Keep the parsed output alive as the Qt mailbox would. The recursive
+        # readers must not also retain the raw stream or their path indexes.
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            for parse, text in (
+                (core.decode_json_prefix, '{"senses":[{"role":"context","examples":[{"en":"Hello'),
+                (core.json_locations, '{"senses":[{"role":"context"}]}'),
+            ):
+                raw = Snapshot(text)
+                ref = weakref.ref(raw)
+                parsed = parse(raw)
+                del raw
+                self.assertTrue(parsed)
+                self.assertIsNone(ref(), parse.__name__)
+        finally:
+            if enabled:
+                gc.enable()
+
     def test_source_response_preserves_recovery_and_streaming(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/missing_hash_annotation.json').read_text(encoding='utf-8'))
         for sentence in fixture['response']['sentences']:

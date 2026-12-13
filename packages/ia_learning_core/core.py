@@ -168,7 +168,11 @@ def json_locations(raw):
             _, i = decoder.raw_decode(raw,i)
         locations[path] = (start,i)
         return i
-    walk(0,())
+    try:
+        walk(0, ())
+    finally:
+        # Break the recursive closure's self-reference, including on parse errors.
+        walk = None
     return locations
 
 
@@ -260,6 +264,10 @@ def decode_json_prefix(raw):
         value, _, _ = read(0, ())
     except RecursionError:
         return None, {}
+    finally:
+        # A stream creates one reader per delta. Release the prefix and its
+        # path index here instead of retaining every snapshot until cyclic GC.
+        read = None
     return value, locations
 
 

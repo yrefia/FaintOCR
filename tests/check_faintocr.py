@@ -131,6 +131,15 @@ def check_learning(ui, app, image, recognized, finished):
     assert widget.preview.isVisible() and widget.preview.body.text() == '珍视'
     assert len(calls) == 1
     QTest.mouseClick(widget.view, Qt.LeftButton, pos=point)
+    # Exercise short frames, not only the final size. At 125% DPI Windows
+    # used to stretch these frames to the layout's full minimum height.
+    slide = widget.detail.slide
+    assert not widget.detail.hasHeightForWidth()
+    for ms in (10, 20, 30, 40):
+        slide.setCurrentTime(ms)
+        actual = widget.detail.windowHandle().geometry()
+        expected = slide.currentValue()
+        assert abs(actual.height() - expected.height()) <= 1, (actual, expected)
     wait_for(lambda: widget.detail.isVisible() and '珍惜这些时刻' in widget.detail.log.toPlainText())
     assert widget.panel.isHidden() and not widget.panel.input.isVisible()
     widget.detail.slide.setCurrentTime(widget.detail.slide.duration())
