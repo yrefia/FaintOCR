@@ -1682,6 +1682,96 @@ class TextMapLoader:
             size /= 1024.0
         return f"{size:.1f} TB"
 
+    PARALLEL_MIN_BYTES = 8 * 1024 * 1024
+
+    @classmethod
+    def _download_textmap(cls, url, game_key, display_name, percent_cb, cancel_cb, *, parallel):
+        from concurrent.futures import ThreadPoolExecutor
+
+        started = time.monotonic()
+        headers = {"Accept-Encoding": "identity"}
+        with requests.get(url, headers=headers, stream=True, timeout=15, verify=False) as response:
+            response.raise_for_status()
+            total = int(response.headers.get("Content-Length", 0))
+            if response.headers.get("Content-Encoding", "identity") != "identity":
+                total = 0  # iter_content 返回解压后的字节，不能与压缩长度比较
+            etag = response.headers.get("ETag", "")
+            parallel = (parallel and total >= cls.PARALLEL_MIN_BYTES
+                        and etag.startswith('"') and etag.endswith('"'))
+            buffer = bytearray(total if parallel else 0)
+            lock = threading.Lock()
+            stopped = threading.Event()
+            downloaded = last_bytes = 0
+            last_time = time.monotonic()
+            total_text = cls.format_bytes(total) if total else "?"
+
+            def report(count, final=False):
+                nonlocal downloaded, last_bytes, last_time
+                with lock:
+                    downloaded += count
+                    now = time.monotonic()
+                    elapsed = now - last_time
+                    if not percent_cb or (not final and (elapsed < 1 or downloaded == total)):
+                        return
+                    if final:
+                        speed = downloaded / (now - started) if now > started else 0
+                    else:
+                        speed = (downloaded - last_bytes) / elapsed
+                    percent = 100 if final else (min(99, downloaded * 100 // total) if total else 0)
+                    percent_cb(percent, f"{cls.format_bytes(downloaded)} / {total_text}",
+                               f"{cls.format_bytes(speed)}/s", game_key, display_name)
+                    last_bytes, last_time = downloaded, now
+
+            def read_part(stream, start, end):
+                pos = start
+                for chunk in stream.iter_content(16384):
+                    if stopped.is_set():
+                        return
+                    if cancel_cb and cancel_cb():
+                        raise InterruptedError(I18n.get("err_cancelled"))
+                    if parallel:
+                        chunk = chunk[:end - pos]
+                        buffer[pos:pos + len(chunk)] = chunk
+                    else:
+                        buffer.extend(chunk)
+                    pos += len(chunk)
+                    report(len(chunk))
+                    if parallel and pos == end:
+                        break
+                if end and pos != end:
+                    raise IOError(f"Incomplete TextMap: {pos}/{end}")
+
+            def fetch_range(start, end):
+                part_headers = {**headers, "Range": f"bytes={start}-{end - 1}", "If-Range": etag}
+                try:
+                    with requests.get(url, headers=part_headers, stream=True, timeout=15, verify=False) as part:
+                        if (part.status_code != 206 or part.headers.get("ETag") != etag
+                                or part.headers.get("Content-Encoding", "identity") != "identity"
+                                or part.headers.get("Content-Range") != f"bytes {start}-{end - 1}/{total}"):
+                            raise IOError("TextMap range or version mismatch")
+                        read_part(part, start, end)
+                except Exception:
+                    stopped.set()
+                    raise
+
+            if parallel:
+                # 首连接直接读取前段，另两段必须来自同一版本。失败后由外层单连接重试。
+                cut = total // 3
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    middle = pool.submit(fetch_range, cut, 2 * cut)
+                    tail = pool.submit(fetch_range, 2 * cut, total)
+                    try:
+                        read_part(response, 0, cut)
+                        response.close()
+                        middle.result()
+                        tail.result()
+                    finally:
+                        stopped.set()
+            else:
+                read_part(response, 0, total)
+            report(0, final=True)
+            return buffer
+
     @classmethod
     def download_files(cls, game_key, target_files=None, progress_cb=None, percent_cb=None, cancel_cb=None):
         urls = Config.GAMES.get(game_key, {}).get("urls", {})
@@ -1709,56 +1799,9 @@ class TextMapLoader:
                             retry_txt = f" ({attempt})" if attempt > 1 else ""
                             progress_cb("prog_downloading_file", [display_name, retry_txt])
 
-                        with requests.get(url, stream=True, timeout=15, verify=False) as r:
-                            r.raise_for_status()
-                            total_size = int(r.headers.get('content-length', 0))
-                            downloaded = 0
-                            buffer = bytearray()
-                            last_update_time = time.monotonic()
-                            last_update_bytes = 0
-                            last_speed_bps = 0
-
-                            for chunk in r.iter_content(8192):
-                                if cancel_cb and cancel_cb():
-                                    raise InterruptedError(I18n.get("err_cancelled"))
-
-                                buffer.extend(chunk)
-                                downloaded += len(chunk)
-
-                                current_time = time.monotonic()
-                                is_complete = total_size > 0 and downloaded >= total_size
-                                if percent_cb and (current_time - last_update_time >= 0.2 or is_complete):
-                                    interval = current_time - last_update_time
-                                    speed_bps = (
-                                        (downloaded - last_update_bytes) / interval
-                                        if interval > 0 else 0
-                                    )
-                                    last_speed_bps = speed_bps
-                                    percent = min(int((downloaded / total_size) * 100), 100) if total_size > 0 else 0
-                                    total_text = cls.format_bytes(total_size) if total_size > 0 else "?"
-                                    size_text = f"{cls.format_bytes(downloaded)} / {total_text}"
-                                    percent_cb(
-                                        percent, size_text, f"{cls.format_bytes(speed_bps)}/s",
-                                        game_key, display_name
-                                    )
-                                    last_update_time = current_time
-                                    last_update_bytes = downloaded
-
-                            if percent_cb and downloaded != last_update_bytes:
-                                current_time = time.monotonic()
-                                interval = current_time - last_update_time
-                                speed_bps = (
-                                    (downloaded - last_update_bytes) / interval
-                                    if interval >= 0.05 else last_speed_bps
-                                )
-                                percent = min(int((downloaded / total_size) * 100), 100) if total_size > 0 else 0
-                                total_text = cls.format_bytes(total_size) if total_size > 0 else "?"
-                                size_text = f"{cls.format_bytes(downloaded)} / {total_text}"
-                                percent_cb(
-                                    percent, size_text, f"{cls.format_bytes(speed_bps)}/s",
-                                    game_key, display_name
-                                )
-
+                        buffer = cls._download_textmap(
+                            url, game_key, display_name, percent_cb, cancel_cb, parallel=attempt == 1
+                        )
                         source_data = orjson.loads(buffer)
                         del buffer
                         if not isinstance(source_data, dict):

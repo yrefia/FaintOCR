@@ -11,7 +11,7 @@ import threading
 import time
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / 'projects/faintocr'
@@ -80,6 +80,60 @@ class RuntimeTests(unittest.TestCase):
         manager.save(manager.default_config())
         self.assertTrue(Path(config.USER_CONFIG_FILE).is_file())
         self.assertIsInstance(manager.load(), dict)
+
+    def test_textmap_parallel_download_and_fallback(self):
+        loader = self.io['TextMapLoader']
+        loader.PARALLEL_MIN_BYTES = 1
+        data = b'{"one":"value","two":2}'
+        game, name = 'Genshin Impact', 'TextMapCHS.json'
+        self.io['Config'].GAMES[game]['urls'] = {name: 'test'}
+        for fault in ('none', 'ignored', 'version', 'range', 'truncated'):
+            with self.subTest(fault=fault):
+                calls, updates = [], []
+
+                def get(url, headers, **kwargs):
+                    calls.append(headers)
+                    response = MagicMock()
+                    response.__enter__.return_value = response
+                    response.status_code = 200
+                    response.headers = {'ETag': '"v1"', 'Content-Length': str(len(data))}
+                    body = data
+                    if 'Range' in headers and fault != 'ignored':
+                        self.assertEqual(headers['If-Range'], '"v1"')
+                        span = headers['Range'].split('=')[1]
+                        start, end = map(int, span.split('-'))
+                        response.status_code = 206
+                        response.headers['Content-Range'] = f'bytes {span}/{len(data)}'
+                        body = data[start:end + 1]
+                        if fault == 'version':
+                            response.headers['ETag'] = '"v2"'
+                        if fault == 'range':
+                            response.headers['Content-Range'] = 'bytes 0-2/3'
+                        if fault == 'truncated':
+                            body = body[:-1]
+                    response.iter_content.return_value = [body[:2], body[2:]]
+                    return response
+
+                self.io['requests'] = types.SimpleNamespace(get=get)
+                result = loader.download_files(game, percent_cb=lambda *args: updates.append(args))
+                self.assertEqual(result, (True, {name: json.loads(data)}))
+                self.assertEqual(sum('Range' in h for h in calls), 2)
+                self.assertEqual(len(calls), 3 if fault == 'none' else 4)
+                self.assertEqual([update[0] for update in updates], [100])
+
+    def test_textmap_unknown_length_and_cancel(self):
+        loader = self.io['TextMapLoader']
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.headers = {'Content-Encoding': 'gzip', 'Content-Length': '1'}
+        response.iter_content.return_value = [b'{}']
+        self.io['requests'] = types.SimpleNamespace(get=lambda *a, **kw: response)
+        updates = []
+        args = ('test', 'game', 'name', lambda *args: updates.append(args))
+        self.assertEqual(loader._download_textmap(*args, None, parallel=True), b'{}')
+        self.assertEqual(updates[0][:2], (100, '2.0 B / ?'))
+        with self.assertRaises(InterruptedError):
+            loader._download_textmap(*args, lambda: True, parallel=True)
 
     def test_dictionary_merge_restores_gc(self):
         loader = self.io['TextMapLoader']
