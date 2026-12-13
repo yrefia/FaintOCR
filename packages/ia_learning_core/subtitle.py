@@ -63,7 +63,7 @@ class _CardPointer(QObject):
 
     def over_trigger(self, point):
         if self.subtitle.current is None:
-            # The empty panel invites a click on any annotation in the subtitle.
+            # The general conversation belongs to the whole subtitle.
             return self.subtitle.window().frameGeometry().contains(point)
         button = self.subtitle.panel_button
         if button.isVisible() and button.rect().contains(button.mapFromGlobal(point)):
@@ -195,6 +195,7 @@ class LearningWidget(QWidget):
     """Interactive English text, optional surrounding subtitle and anchored cards."""
 
     selected = Signal(int, bool)
+    chat_requested = Signal()
     preview_requested = Signal(int)
     dismissed = Signal()
     visibility_changed = Signal(bool)
@@ -207,7 +208,6 @@ class LearningWidget(QWidget):
         self.drag_origin = None
         self.dragged = False
         self.current = None
-        self.last_key = None
         self.waiting_detail = False
         self.preview = Preview(self.window())
         self.detail = DetailCard(self.window())
@@ -219,7 +219,7 @@ class LearningWidget(QWidget):
         self.panel_button = QToolButton(self)
         self.panel_button.setCheckable(True)
         self.panel_button.setText('详解')
-        self.panel_button.setToolTip('打开或收起详解')
+        self.panel_button.setToolTip('打开或收起 AI 面板')
         self.panel_button.setCursor(Qt.PointingHandCursor)
         self.panel_button.setStyleSheet("""
             QToolButton {color:#dbdbef; background:#333647; border:1px solid #515468;
@@ -285,21 +285,11 @@ class LearningWidget(QWidget):
         if not checked:
             self.dismiss()
             return
-        number = self.current
-        if number is None and self.last_key is not None:
-            number = next(
-                (
-                    i
-                    for i, item in enumerate(self.items)
-                    if core.annotation_key(item) == self.last_key and self.view.rects[i]
-                ),
-                None,
-            )
-        if number is not None:
-            self.selected.emit(number, False)
-            self.panel_button.setChecked(self.detail.isVisible())
+        if self.current is not None:
+            self.selected.emit(self.current, True)
         else:
-            self.detail.show_empty()
+            self.chat_requested.emit()
+        self.panel_button.setChecked(self.panel.isVisible())
 
     def set_content(self, source, items, enabled=None):
         # Remap before geometry changes can synchronously trigger resize/move events.

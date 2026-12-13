@@ -20,7 +20,6 @@ def chunk(text='', reason=None):
 
 DONE = b'data: [DONE]\n\n'
 SENSE = {
-    'role': 'context',
     'ipa': '/həˈləʊ/',
     'pos': 'interj.',
     'zh': '你好',
@@ -90,18 +89,22 @@ class DiscussionStreamTests(unittest.TestCase):
 
             class Response(io.BytesIO):
                 def __iter__(self):
-                    yield from io.BytesIO(chunk('{"explanation":"**') + chunk('搭配**\\n') + chunk('devoted'))
+                    if turns:
+                        yield from io.BytesIO(chunk('**搭配**\n') + chunk('devoted'))
+                    else:
+                        yield from io.BytesIO(chunk('{"explanation":"**') + chunk('搭配**\\n') + chunk('devoted'))
                     waiting.set()
                     if resume.wait(3):
-                        yield from io.BytesIO(chunk(' to"}', 'stop') + DONE)
+                        yield from io.BytesIO(chunk(' to' if turns else ' to"}', 'stop') + DONE)
 
             response = Response()
-            prompt = 'JSON followup' if turns else 'JSON detail'
+            prompt = '直接用中文回答' if turns else 'JSON detail'
             with patch.object(core.urllib.request, 'urlopen', return_value=response) as opened:
                 payload = session.discuss(0, prompt, 'test', turns, key='test-key', detail_prompt='JSON detail')
                 try:
                     self.assertTrue(waiting.wait(3))
                     self.assertTrue(payload['stream'])
+                    self.assertEqual('response_format' in payload, not turns)
                     self.assertEqual(payload, json.loads(opened.call_args.args[0].data))
                     self.assertEqual(payload['messages'][2:], turns)
                     self.assertEqual(payload['messages'][0]['content'], prompt)
@@ -122,36 +125,35 @@ class DiscussionStreamTests(unittest.TestCase):
 
     def test_structured_stream_shows_only_closed_fields_and_can_retry_after_truncation(self):
         session = self.session
-        raw = json.dumps({'senses': [SENSE]})
+        raw = json.dumps({'sense': SENSE})
         cut = raw.index('Hello,') + 3
         with patch.object(core.urllib.request, 'urlopen', return_value=io.BytesIO(chunk(raw[:cut], 'length') + DONE)):
             payload = session.discuss(0, 'JSON', 'test', [], key='test-key')
             self.assertEqual(payload['max_tokens'], 4096)
             partial, failed = self.wait_for_final()
         self.assertTrue(partial['partial'])
-        self.assertEqual(partial['data'], {'senses': [{k: v for k, v in SENSE.items() if k != 'examples'}]})
+        self.assertEqual(partial['data'], {'sense': {k: v for k, v in SENSE.items() if k != 'examples'}})
         self.assertFalse(failed['success'])
         with patch.object(core.urllib.request, 'urlopen', return_value=io.BytesIO(chunk(raw, 'stop') + DONE)):
             session.discuss(0, 'JSON', 'test', [], key='test-key')
             final = self.wait_for_final()[-1]
         self.assertTrue(final['success'])
-        self.assertEqual(final['data'], {'senses': [SENSE]})
+        self.assertEqual(final['data'], {'sense': SENSE})
 
     def test_closed_fields_in_nested_objects_are_available_before_their_containers_close(self):
-        prefix = '{"core":{"word":"devote","senses":[{"role":"context","examples":[{"en":"Try it.","zh":'
+        prefix = '{"sense":{"examples":[{"en":"Try it.","zh":'
         encoded = json.dumps('试试 "它" 😀')
         for end in range(len(encoded)):
             data = core._discussion_preview(prefix + encoded[:end], 'phrase')
-            self.assertEqual(data['core']['word'], 'devote')
-            self.assertEqual(data['core']['senses'][0]['examples'], [{'en': 'Try it.'}])
+            self.assertEqual(data['sense']['examples'], [{'en': 'Try it.'}])
         complete = core._discussion_preview(prefix + encoded, 'phrase')
-        self.assertEqual(complete['core']['senses'][0]['examples'][0]['zh'], '试试 "它" 😀')
+        self.assertEqual(complete['sense']['examples'][0]['zh'], '试试 "它" 😀')
         grammar = core._discussion_preview('{"grammar":{"name":"倒装","rule":"未完', 'grammar')
         self.assertEqual(grammar, {'grammar': {'name': '倒装'}})
 
     def test_selected_category_filters_the_initial_reply_and_followup_requires_text(self):
         detail = {
-            'senses': [SENSE],
+            'sense': SENSE,
             'core': {'word': 'hello', 'senses': [SENSE]},
             'grammar': GRAMMAR,
             'extension': dict(GRAMMAR, name='否定状语前置'),
@@ -159,9 +161,9 @@ class DiscussionStreamTests(unittest.TestCase):
         session = self.session
         session.transport = lambda key, payload: body(detail)
         for tag, category, fields in (
-            ('W1', 'Beyond Top 2000', ('senses',)),
-            ('E1', 'Fixed Phrases', ('senses', 'core')),
-            ('S1', 'Inversion', ('grammar', 'extension')),
+            ('W1', 'Beyond Top 2000', ('sense',)),
+            ('E1', 'Fixed Phrases', ('sense',)),
+            ('S1', 'Inversion', ('grammar',)),
         ):
             sentence = {
                 'annotated': f'<#{tag}>Hello there</#{tag}>.',
@@ -173,19 +175,30 @@ class DiscussionStreamTests(unittest.TestCase):
             self.assertEqual(final['data'], {field: detail[field] for field in fields})
         session.discuss(0, 'JSON', 'test', [{'role': 'user', 'content': '举例'}], key='test-key')
         [followup] = self.wait_for_final()
-        self.assertFalse(followup['success'])
+        self.assertTrue(followup['success'])
+        self.assertEqual(followup['data'], json.dumps(detail))
 
-    def test_valid_senses_are_ordered_and_incomplete_pairs_are_omitted(self):
+    def test_legacy_senses_return_only_context_and_omit_incomplete_pairs(self):
         distinctive = dict(SENSE, role='distinctive', en='used when answering the phone', zh='喂')
         common = dict(SENSE, role='common', en='used to get attention', zh='嘿')
-        cleanable = dict(SENSE, extra=1, ipa='  /həˈləʊ/ ', examples=[None, {'en': 'Only English'}, *SENSE['examples']])
+        cleanable = dict(
+            SENSE,
+            role='context',
+            extra=1,
+            ipa='  /həˈləʊ/ ',
+            examples=[None, {'en': 'Only English'}, *SENSE['examples']],
+        )
         value = {'senses': [common, None, {}, cleanable, distinctive, common, dict(SENSE, role='unknown')]}
         data = core.parse_explanation(body(value), category='word')
-        self.assertEqual(data['senses'], [SENSE, distinctive, common])
+        self.assertEqual(data, {'sense': SENSE})
+        preview = core._discussion_preview(json.dumps(value), 'phrase')
+        self.assertEqual(set(preview), {'sense'})
+        self.assertEqual(preview['sense']['zh'], SENSE['zh'])
+        self.assertEqual(preview['sense']['examples'][0], {'en': 'Only English'})
+        self.assertEqual(core._discussion_preview(json.dumps({'senses': [common, distinctive]}), 'word'), {})
 
     def test_rejects_missing_or_invalid_required_fields(self):
         for field, bad in (
-            ('role', 'other'),
             ('ipa', '  '),
             ('pos', []),
             ('zh', None),
@@ -194,13 +207,13 @@ class DiscussionStreamTests(unittest.TestCase):
             ('examples', 'not an array'),
         ):
             with self.subTest(field=field), self.assertRaises(ValueError):
-                core.parse_explanation(body({'senses': [{**SENSE, field: bad}]}), category='word')
+                core.parse_explanation(body({'sense': {**SENSE, field: bad}}), category='word')
         for entry in (None, {}, {'word': '', 'senses': [SENSE]}, {'word': 'hello', 'senses': [{}]}):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
-                core.parse_explanation(body({'senses': [SENSE], 'core': entry}), category='phrase')
+                core.parse_explanation(body({'core': entry}), category='phrase')
         for section in (None, {}, dict(GRAMMAR, pattern=''), dict(GRAMMAR, examples=[{'zh': '翻译'}])):
             with self.subTest(section=section), self.assertRaises(ValueError):
-                core.parse_explanation(body({'grammar': GRAMMAR, 'extension': section}), category='grammar')
+                core.parse_explanation(body({'grammar': section, 'extension': GRAMMAR}), category='grammar')
 
     def test_stream_errors_do_not_become_completed_answers(self):
         complete = '{"explanation":"例句"}'

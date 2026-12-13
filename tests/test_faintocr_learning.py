@@ -96,6 +96,8 @@ class LearningIntegrationTests(unittest.TestCase):
     def transport(self, key, payload):
         self.calls.append((key, payload))
         data = json.loads(payload['messages'][1]['content'])
+        if 'response_format' not in payload:
+            return json.dumps({'choices': [{'message': {'content': 'plain answer'}, 'finish_reason': 'stop'}]})
         if 'annotation' in data:
             return response({'explanation': 'context answer'})
         if data['english'] == SAMPLE:
@@ -260,7 +262,7 @@ class LearningIntegrationTests(unittest.TestCase):
         self.assertFalse(w.panel.input.isVisible())
         QTest.mouseClick(w.view, Qt.LeftButton, pos=point)
         self.assertTrue(w.detail.isHidden())
-        self.assertTrue(w.panel.ai.isVisible())
+        self.assertTrue(w.panel.input.isVisible())
         self.assertEqual(len(self.calls), 2)
         self.assertIs(w.panel.parentWidget(), self.host)
         self.assertIs(w.panel.windowHandle().transientParent(), self.host.windowHandle())
@@ -279,6 +281,7 @@ class LearningIntegrationTests(unittest.TestCase):
         w.panel.send.click()
         self.wait_for(lambda: w.panel.input.isEnabled())
         self.assertEqual(len(self.calls), 3)
+        self.assertIn('plain answer', w.panel.log.toPlainText())
         self.assertEqual(self.calls[-1][1]['messages'][-1]['content'], 'why?')
         for _, payload in self.calls:
             self.assertTrue(payload['stream'])
@@ -449,6 +452,24 @@ class LearningIntegrationTests(unittest.TestCase):
             self.assertEqual(self.host.subtitle_text, later.display_text)
             self.assertEqual(self.adapter.state, 'manual')
             self.assertEqual(launch.call_count, 1)
+
+    def test_general_shortcut_and_draft_survive_first_automatic_annotation(self):
+        self.mode(2)
+        self.publish()
+        widget = self.adapter.widget
+        widget.panel_button.click()
+        widget.panel.input.setText('我的草稿')
+        widget.panel.suggestions[0].click()
+        self.adapter.auto_study()
+        self.wait_for(lambda: self.adapter.state == 'ready' and widget.panel.send.isEnabled())
+        self.assertTrue(widget.panel.isVisible())
+        self.assertIsNone(widget.current)
+        self.assertEqual(widget.panel.input.text(), '我的草稿')
+        self.assertIn('plain answer', widget.panel.log.toPlainText())
+        self.assertEqual(len(self.calls), 2)
+        [payload] = [payload for _, payload in self.calls if 'response_format' not in payload]
+        self.assertEqual(payload['messages'][-1]['content'], '翻译这段英文')
+        self.assertEqual(json.loads(payload['messages'][1]['content']), {'english': SAMPLE, 'annotation': None})
 
     def test_automatic_mode_resumes_latest_after_reading_and_does_not_rebill(self):
         self.mode(2)

@@ -13,25 +13,24 @@ class Conversation:
     error: str = ''
     partial: dict | str = ''
     draft: str = ''
+    shortcut: bool = False
 
     def messages(self):
-        if not self.answer:
+        if not self.question:
             return []
-
-        def assistant(reply):
-            payload = reply if isinstance(reply, dict) else {'explanation': reply}
-            return {'role': 'assistant', 'content': json.dumps(payload, ensure_ascii=False)}
-
-        messages = [assistant(self.answer)]
+        messages = []
+        if self.answer:
+            content = json.dumps(self.answer, ensure_ascii=False) if isinstance(self.answer, dict) else self.answer
+            messages.append({'role': 'assistant', 'content': content})
         for question, answer in self.exchanges[-5:]:
-            messages.extend([{'role': 'user', 'content': question}, assistant(answer)])
+            messages.extend([{'role': 'user', 'content': question}, {'role': 'assistant', 'content': answer}])
         messages.append({'role': 'user', 'content': self.question})
         return messages
 
     def finish(self, text, success=True):
         self.pending = False
         self.error = '' if success else text
-        if self.question:
+        if self.question and not self.shortcut:
             self.draft = '' if success else self.question
         if success:
             self.partial = ''

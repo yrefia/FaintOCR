@@ -14,7 +14,6 @@ from PySide6.QtGui import (
 )
 
 MARKS = {'T': '及物', 'I': '不及物', 'C': '可数', 'U': '不可数'}
-ROLES = {'context': '本句义', 'distinctive': '特色义', 'common': '常用义'}
 
 
 def grammar_label(pos):
@@ -29,8 +28,9 @@ def grammar_label(pos):
 class EntryWriter:
     """Write a full or still-arriving entry to the transcript's current block."""
 
-    def __init__(self, cursor, accent, *, wide=False):
+    def __init__(self, cursor, accent, *, title='', wide=False):
         self.cursor = cursor
+        self.title = title
         self.wide = wide
         self.accent = accent
         self.secondary = QColor('#c6cadd')
@@ -70,14 +70,6 @@ class EntryWriter:
                     self.line(1, indent=15)
                 self.write(pair['zh'], self.secondary, size=14)
 
-    def senses(self, senses):
-        for index, sense in enumerate(senses, 1):
-            if self.wide:
-                self.columns(sense, lambda: self.sense(index, sense))
-            else:
-                self.sense(index, sense)
-                self.pairs('例句', sense.get('examples'))
-
     def columns(self, record, write_definition):
         """Keep bilingual examples alongside the definition on wide reading cards."""
         fmt = QTextTableFormat()
@@ -93,9 +85,9 @@ class EntryWriter:
         self.pairs('例句', record.get('examples'))
         self.cursor.movePosition(QTextCursor.End)
 
-    def sense(self, index, sense):
-        self.line(20 if index > 1 else 8)
-        self.write(f"{index:02}   {ROLES[sense['role']]}", self.accent, bold=True)
+    def sense(self, sense):
+        self.line(8)
+        self.write('本句义', self.accent, bold=True)
         if sense.get('pos'):
             self.write('    ' + grammar_label(sense['pos']), self.secondary, size=14)
         if sense.get('ipa'):
@@ -108,10 +100,10 @@ class EntryWriter:
             self.write(sense['en'], size=16)
         self.pairs('搭配', sense.get('phrases'))
 
-    def rule(self, label, section):
-        self.line(22)
-        self.write(label, self.accent, bold=True, size=14)
-        if section.get('name'):
+    def rule(self, section):
+        self.line(8)
+        self.write('本句规则', self.accent, bold=True, size=14)
+        if section.get('name') and section['name'] != self.title:
             self.line(5)
             self.write(section['name'], bold=True, size=17)
         if section.get('rule'):
@@ -122,15 +114,12 @@ class EntryWriter:
             self.write(section['pattern'], self.accent, bold=True)
 
     def render(self, entry):
-        self.senses(entry.get('senses', []))
-        if core := entry.get('core'):
-            self.line(24)
-            self.write('核心词    ' + core.get('word', ''), self.accent, bold=True, size=19)
-            self.senses(core.get('senses', []))
-        for key, label in (('grammar', '本句规则'), ('extension', '同类扩展')):
-            if section := entry.get(key):
-                if self.wide:
-                    self.columns(section, lambda: self.rule(label, section))
-                else:
-                    self.rule(label, section)
-                    self.pairs('例句', section.get('examples'))
+        if 'grammar' in entry:
+            record, write = entry['grammar'], self.rule
+        else:
+            record, write = entry['sense'], self.sense
+        if self.wide:
+            self.columns(record, lambda: write(record))
+        else:
+            write(record)
+            self.pairs('例句', record.get('examples'))

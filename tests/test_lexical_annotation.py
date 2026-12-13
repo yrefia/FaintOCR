@@ -112,24 +112,18 @@ class LexicalAnnotationTests(unittest.TestCase):
                 preview = core.preview_fields(item)
                 if item['category'] == 'grammar':
                     self.assertEqual(detail['grammar']['name'], preview['pos'])
-                    self.assertNotEqual(detail['grammar']['pattern'], detail['extension']['pattern'])
-                    for section in ('grammar', 'extension'):
-                        self.assertEqual(len(detail[section]['examples']), 2)
+                    self.assertEqual(set(detail), {'grammar'})
+                    self.assertEqual(len(detail['grammar']['examples']), 2)
                     continue
+                self.assertEqual(set(detail), {'sense'})
+                sense = detail['sense']
                 if item['category'] == 'word':
                     for key in ('ipa', 'pos'):
-                        self.assertEqual(detail['senses'][0][key], preview[key])
-                entries = [detail]
-                if item['category'] == 'phrase':
-                    self.assertIn(detail['core']['word'], item['unit'].split())
-                    entries.append(detail['core'])
-                for entry in entries:
-                    for sense in entry['senses']:
-                        self.assertRegex(sense['ipa'], r'^/[^/]+/$')
-                        self.assertIn(len(sense['phrases']), (1, 2))
-                        self.assertEqual(len(sense['examples']), 2)
-        self.assertEqual([s['role'] for s in details[2]['senses']], ['context', 'distinctive', 'common'])
-        self.assertTrue(any('cherished' in pair['en'] for pair in details[2]['senses'][0]['examples']))
+                        self.assertEqual(sense[key], preview[key])
+                self.assertRegex(sense['ipa'], r'^/[^/]+/$')
+                self.assertEqual(len(sense['phrases']), 1)
+                self.assertEqual(len(sense['examples']), 2)
+        self.assertTrue(any('cherished' in pair['en'] for pair in details[2]['sense']['examples']))
 
 
 if __name__ == '__main__':

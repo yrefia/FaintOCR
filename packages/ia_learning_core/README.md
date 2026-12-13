@@ -32,17 +32,17 @@
 
 ## 速览、流式详解和 AI 追问
 
-悬停、单击、再次单击或双击标注分别显示 `LearningWidget.preview`、`detail` 和 `panel`。速览和详解浮窗不获取键盘焦点。详解从速览的位置横向展开，随内容增高，长条目在窗内滚动。第三层独立显示输入框并复用同一会话中已有或正在生成的详解。
+悬停、单击、再次单击或双击标注分别显示 `LearningWidget.preview`、`detail` 和 `panel`。前两层不获取键盘焦点。详解从速览位置横向展开，按可用空间调整列数、宽高和绘制比例，不使用滚动条。第三层复用已有或正在生成的详解，在同一阅读区继续对话。字幕窗的「详解」按钮直达第三层，快捷提问由 `suggested` 信号直接发送，输入框保留草稿。
 
 `annotations` 中的每条记录可携带 `preview`。属性对象闭合后，悬停即可显示本地速览。单词使用 `ipa`、`pos`、`zh`、`en`，短语只用 `zh`、`en`，语法用 `pos`、`zh` 表示细分名称和规则。`preview_fields(item)` 和 `preview_text(item)` 过滤无关字段并限制显示长度，保留 `item['annotation']` 的原始内容。旧记录缺少速览时仍可单击请求详解。两个入口均不再自动调用独立的 `explain()`。
 
-`LearningCore.discuss(number, prompt, model, turns, key=..., detail_prompt=...)` 用于详解与追问，返回提交的请求体。首条用户消息包含 `english` 全文和所选 `annotation`，其中包括 `source`、`spans` 和已有的 `preview`。首次详解传空的 `turns`，追问时传入已有回答及新问题，使用独立的追问提示词，并用 `detail_prompt` 指定首次详解的提示词。宿主应串行发送同一会话的请求。
+`LearningCore.discuss(number, prompt, model, turns, key=..., detail_prompt=...)` 用于详解与追问。首条用户消息包含 `english` 全文和所选 `annotation`，其中包括 `source`、`spans` 和已有的 `preview`。首次详解传空的 `turns`。追问时使用独立提示词，传入已有回答及新问题，并用 `detail_prompt` 指定首次详解的提示词。未选中标注时，传入 `number=None` 和问题，`annotation` 为 `null`。同一会话的请求串行发送。
 
-默认传输使用 SSE。`poll()` 的 `discussion` 事件以 `partial=True` 表示生成中，每轮每个会话只取最新进度。详解的 `data` 为已收齐字段的累计字典，界面按纯文本排版。追问及兼容的旧格式从 `explanation` 字段提取累计 Markdown 字符串。
+默认传输使用 SSE。`poll()` 的 `discussion` 事件以 `partial=True` 表示生成中，每轮每个会话只取最新进度。详解要求 JSON，`data` 为已收齐字段的累计字典。AI 对话省略 `response_format`，直接显示累计 Markdown 正文。
 
-- 单词的 `senses` 按 `role` 的 `context`、`distinctive`、`common` 顺序展示，每义含 `ipa`、`pos`、`en`、`zh`、`phrases` 和 `examples`。
-- 短语先展示整体的 `senses`，再展示核心词 `core.word` 和 `core.senses`。
-- 语法的 `grammar` 和 `extension` 分别包含 `name`、`rule`、`pattern` 和 `examples`。
+- 单词和表达都只返回一个 `sense`，包含 `ipa`、`pos`、`en`、`zh`、`phrases` 和 `examples`。表达只解释整体。
+- 语法只返回一个 `grammar`，包含 `name`、`rule`、`pattern` 和 `examples`。
+- 最多展示一组搭配和两组双语例句。兼容旧版 `senses` 数组时仅保留 `role` 为 `context` 的记录，忽略 `core` 和 `extension`。旧版 `explanation` 文本仍可用于自定义详解。
 
 只有成功的终态写入对话历史。断流、截断或格式错误可重试。会话令牌由文档版本、句序号、句内 ID、原文范围、标准形式、子类、详解提示词和模型名组成，标注下标变化时仍可识别同一条目。关闭浮窗后进度仍归属原会话，不会自动重开浮窗。
 

@@ -34,10 +34,12 @@ class LearningController(QObject):
 
         subtitle.preview_requested.connect(self.hover_item)
         subtitle.selected.connect(self.select_item)
+        subtitle.chat_requested.connect(self.open_chat)
         subtitle.dismissed.connect(self.leave_item)
         subtitle.preview.clicked.connect(self.expand_preview)
         subtitle.detail.retried.connect(lambda: self.ask(''))
         subtitle.panel.asked.connect(self.ask)
+        subtitle.panel.suggested.connect(lambda text: self.ask(text, shortcut=True))
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self.poll)
         self.poll_timer.start(80)
@@ -90,7 +92,6 @@ class LearningController(QObject):
             self.chats.clear()
             self.chat_token = None
             self.subtitle.dismiss()
-            self.subtitle.last_key = None
         previous = self.subtitle.current
         waiting = previous is not None and self.subtitle.items[previous].get('metadata_pending')
         self.subtitle.set_content(self.source, self.items, self.layers)
@@ -134,8 +135,17 @@ class LearningController(QObject):
     def _choose(self, number):
         self.subtitle.dismiss()
         self.subtitle.current = number
-        self.subtitle.last_key = core.annotation_key(self.items[number])
         self.item_selected.emit(number)
+
+    def open_chat(self):
+        """Open a conversation about the current text without selecting an arbitrary item."""
+        self.subtitle.dismiss()
+        self.chat_token = self.core.explanation_token(None, '', self.settings.model())
+        chat = self.chats.setdefault(self.chat_token, Conversation())
+        self._active = self.subtitle.panel
+        self._active.present(None, self.subtitle.window().frameGeometry(), None, self.offline, chat.draft)
+        self._active.render(chat)
+        self.subtitle.panel_button.setChecked(True)
 
     def hover_item(self, number):
         if not 0 <= number < len(self.items) or self._active is not None or self.subtitle.waiting_detail:
@@ -179,7 +189,7 @@ class LearningController(QObject):
         self.description_changed.emit(f"{item['unit']} · 详解与追问请查看浮动面板。")
         self.chat_token = self.core.explanation_token(number, detail, self.settings.model())
         chat = self.chats.setdefault(self.chat_token, Conversation())
-        self.subtitle.panel_button.setChecked(True)
+        self.subtitle.panel_button.setChecked(self._waiting_ai)
         if self._waiting_ai:
             origin = self.subtitle.detail.geometry() if self.subtitle.detail.isVisible() else anchor
             self.subtitle.detail.hide()
@@ -196,25 +206,25 @@ class LearningController(QObject):
         else:
             self.ask('')
 
-    def ask(self, question):
+    def ask(self, question, *, shortcut=False):
         if self.offline or self._active is None or self._active.isHidden() or self.chat_token not in self.chats:
             return
         if question and self._active is not self.subtitle.panel:
             return
         chat = self.chats[self.chat_token]
-        if chat.pending or bool(chat.answer) != bool(question):
-            return
         number = self.subtitle.current
-        if number is None:
+        ready_for_question = number is None or bool(chat.answer)
+        if chat.pending or ready_for_question != bool(question):
             return
         detail_prompt, model = self.chat_token[-2:]
         chat.question = question
+        chat.shortcut = shortcut
         chat.error = ''
         chat.partial = ''
         if question:
-            chat.draft = ''
+            chat.draft = self.subtitle.panel.input.text() if shortcut else ''
         try:
-            if not chat.answer and detail_prompt != self.settings.prompt('detail.txt'):
+            if not question and detail_prompt != self.settings.prompt('detail.txt'):
                 self._waiting_ai = self._active is self.subtitle.panel
                 self.expand(number)
                 return
@@ -239,12 +249,7 @@ class LearningController(QObject):
                         chat.partial = event['data']
                     else:
                         chat.finish(event['data'], event['success'])
-                    if (
-                        token == self.chat_token
-                        and self.subtitle.current is not None
-                        and self._active is not None
-                        and self._active.isVisible()
-                    ):
+                    if token == self.chat_token and self._active is not None and self._active.isVisible():
                         self._active.render(chat)
                 continue
             if event['kind'] != 'annotation':

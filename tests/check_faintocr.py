@@ -74,14 +74,18 @@ def check_learning(ui, app, image, recognized, finished):
         request = json.loads(payload['messages'][1]['content'])
         calls.append(request)
         assert payload['stream']
+        if 'response_format' not in payload:
+            assert payload['messages'][-1] == {'role': 'user', 'content': '比较近义词'}
+            assert json.loads(payload['messages'][-2]['content'])['sense']['zh'] == '珍视'
+            return json.dumps({'choices': [{'message': {'content': '**cherish** 更强调感情。'}, 'finish_reason': 'stop'}]})
         if 'annotation' in request:
-            content = {'senses': [{
-                'role': 'context', 'ipa': '/ˈtʃɛrɪʃ/', 'pos': 'v. [T]',
+            content = {'sense': {
+                'ipa': '/ˈtʃɛrɪʃ/', 'pos': 'v. [T]',
                 'en': 'to value deeply', 'zh': '珍视',
                 'phrases': [{'en': 'cherish a moment', 'zh': '珍惜某个时刻'}],
                 'examples': [{'en': 'I cherish these moments.', 'zh': '我珍惜这些时刻。'},
                              {'en': 'I cherish our friendship.', 'zh': '我珍视我们的友谊。'}],
-            }]}
+            }}
         else:
             content = {'sentences': [{
                 'source': english, 'annotated': 'We <#W1>cherish</#W1> this moment.',
@@ -147,18 +151,25 @@ def check_learning(ui, app, image, recognized, finished):
     assert not widget.detail.grab().isNull()
     check_subtitle_surface()
     QTest.mouseDClick(widget.view, Qt.LeftButton, pos=point)
-    assert widget.detail.isHidden() and widget.panel.ai.isVisible() and widget.panel.input.isVisible()
+    assert widget.detail.isHidden() and widget.panel.isVisible() and widget.panel.input.isVisible()
     assert '我珍惜这些时刻。' in widget.panel.log.toPlainText()
     assert 'cherish a moment' in widget.panel.log.toPlainText()
     assert len(calls) == 2 and calls[-1]['english'] == english
     assert calls[-1]['annotation']['preview']['en'] == 'to value deeply'
     assert not widget.panel.grab().isNull()
+    assert widget.panel.input.text() == ''
+    widget.panel.input.setText('还没写完的问题')
+    widget.panel.suggestions[0].click()
+    wait_for(widget.panel.send.isEnabled)
+    assert len(calls) == 3 and calls[-1] == calls[1]
+    assert 'cherish 更强调感情。' in widget.panel.log.toPlainText()
+    assert widget.panel.input.text() == '还没写完的问题'
     for mode in ('ocr', 'off', 'always'):
         ui.settings.capture_mode.setCurrentIndex(ui.settings.capture_mode.findData(mode))
         check_subtitle_surface(0x11 if mode == 'always' else 0)
     ui.settings.learning_mode.setCurrentIndex(0)
     assert widget.panel.isHidden() and ui.subtitle.subtitle_text.endswith(english)
-    print('PASS: threaded OCR -> dictionary -> English annotation + preview -> detail -> AI (mock DeepSeek)')
+    print('PASS: threaded OCR -> dictionary -> English annotation + preview -> detail -> AI shortcut (mock DeepSeek)')
 
 
 def main():

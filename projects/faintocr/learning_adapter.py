@@ -304,7 +304,7 @@ class LearningAdapter(QObject):
         self.study_button.setEnabled(waiting or retry or self.state == 'manual')
         self.widget.panel_button.setText(self.translate('learn_detail'))
         self.widget.panel_button.setToolTip(self.translate('learn_detail_hint'))
-        self.widget.panel_button.setEnabled(any(self.widget.view.rects))
+        self.widget.panel_button.setEnabled(bool(self.widget.source))
         self.host.update()
 
     def close(self):

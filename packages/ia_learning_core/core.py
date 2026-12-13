@@ -502,13 +502,18 @@ def extract_choice(body):
     return content, choice.get('finish_reason')
 
 
-def response_json(body, *, require_complete=False):
-    """Decode actual JSON; no reconstruction of truncated or malformed content."""
+def response_text(body, *, require_complete=False):
+    """Read the assistant's text after validating the transport envelope."""
     content, reason = extract_choice(body)
     if require_complete and reason not in (None, 'stop'):
         raise ValueError('响应未完整生成，请重试。')
     if not content.strip():
         raise ValueError("模型返回空内容。")
+    return content
+
+
+def response_json(body, *, require_complete=False):
+    content = response_text(body, require_complete=require_complete)
     try:
         return json.loads(content)
     except json.JSONDecodeError as exc:
@@ -565,6 +570,8 @@ def compose_explanation_payload(source, item, prompt, model):
 def compose_discussion_payload(source, item, prompt, model, turns=()):
     payload = compose_explanation_payload(source, item, prompt, model)
     payload.update(stream=True, max_tokens=DISCUSSION_MAX_TOKENS)
+    if turns:
+        payload.pop('response_format')
     payload['messages'].extend(turns)
     return payload
 
@@ -576,9 +583,6 @@ def format_request(payload):
         sections.append(f"===== {message['role']} =====\n{message['content']}")
     sections.append('===== 完整请求体 JSON =====\n'+json.dumps(payload, ensure_ascii=False, indent=2))
     return '\n\n'.join(sections)
-
-
-_SENSE_ROLES = ('context', 'distinctive', 'common')
 
 
 def _detail_strings(record, keys):
@@ -605,56 +609,32 @@ def _detail_record(record, fields, lists, partial):
             clean = _detail_strings(pair, ('en', 'zh'))
             if clean and (partial or len(clean) == 2):
                 result.setdefault(key, []).append(clean)
-                if len(result[key]) == 2:
+                if len(result[key]) == (1 if key == 'phrases' else 2):
                     break
     if not partial and len(result) != len(fields) + len(lists):
         return {}
     return result
 
 
-def _detail_senses(records, partial):
-    if not isinstance(records, list):
-        return []
-    by_role = {}
-    for record in records:
-        sense = _detail_record(record, ('role', 'ipa', 'pos', 'zh', 'en'), ('phrases', 'examples'), partial)
-        role = sense.get('role')
-        if role in _SENSE_ROLES:
-            by_role.setdefault(role, sense)
-    if not partial and 'context' not in by_role:
-        return []
-    return [by_role[role] for role in _SENSE_ROLES if role in by_role]
-
-
 def _structured_detail(value, category, *, partial=False):
-    """Return only fields appropriate for the selected annotation category."""
-    result = {}
+    """Filter both partial and final replies to a single contextual entry."""
     if category == 'grammar':
-        for key in ('grammar', 'extension'):
-            section = _detail_record(value.get(key), ('name', 'rule', 'pattern'), ('examples',), partial)
-            if section:
-                result[key] = section
-        if not partial and len(result) != 2:
-            raise ValueError('句法讲解或拓展缺少名称、规则、句型或双语例句，请重试。')
-        return result
-
-    senses = _detail_senses(value.get('senses'), partial)
-    if senses:
-        result['senses'] = senses
-    elif not partial:
-        raise ValueError('本句义缺少读音、词性、双语释义、搭配或例句，请重试。')
-    if category == 'phrase':
-        entry = value.get('core')
-        word = _detail_strings(entry, ('word',))
-        if isinstance(entry, dict):
-            senses = _detail_senses(entry.get('senses'), partial)
-            if senses:
-                word['senses'] = senses
-        if not partial and len(word) != 2:
-            raise ValueError('短语缺少核心词或完整的核心词义项，请重试。')
-        if word:
-            result['core'] = word
-    return result
+        key = 'grammar'
+        record = _detail_record(value.get(key), ('name', 'rule', 'pattern'), ('examples',), partial)
+        error = '语法详解缺少名称、规则、句式或双语例句，请重试。'
+    else:
+        key = 'sense'
+        sense = value.get(key)
+        # Existing custom prompts may still use the old array. Never promote
+        # a non-contextual sense, even while reading an incomplete stream.
+        if sense is None and isinstance(value.get('senses'), list):
+            sense = next((row for row in value['senses']
+                          if isinstance(row, dict) and row.get('role') == 'context'), None)
+        record = _detail_record(sense, ('ipa', 'pos', 'zh', 'en'), ('phrases', 'examples'), partial)
+        error = '本句义缺少读音、词性、双语释义、搭配或例句，请重试。'
+    if not record and not partial:
+        raise ValueError(error)
+    return {key: record} if record else {}
 
 
 def parse_explanation(body, *, require_complete=False, category=None):
@@ -915,8 +895,15 @@ class LearningCore:
         self.document = {'source':source, 'items':[], 'warnings':[], 'raw':'', 'locations':{}}
         return self.document
 
+    def _prepare_annotation(self, source):
+        # A user can start a conversation during the automatic study delay.
+        # Attaching the first annotation to that same text keeps its revision.
+        self._ensure_open()
+        if source != self.document['source'] or self._annotation_signature or self.document['raw']:
+            self.set_text(source)
+
     def apply_json(self, source, raw):
-        self.set_text(source)
+        self._prepare_annotation(source)
         self.document = parse_annotation(source, raw)
         return self.document
 
@@ -951,7 +938,7 @@ class LearningCore:
                         if self._closed or token[0] != self.revision:
                             raise ValueError('请求已取消。')
                         if kind == 'discussion':
-                            data = _discussion_preview(raw, detail_category)
+                            data = _discussion_preview(raw, detail_category) if detail_category else raw
                             if data and data != latest_discussion:
                                 self._publish_discussion(token, data, started)
                                 latest_discussion = data
@@ -965,6 +952,8 @@ class LearningCore:
                     body = self.transport(key, snapshot)
                 if kind == 'annotation':
                     data = extract_choice(body)
+                elif kind == 'discussion' and detail_category is None:
+                    data = response_text(body, require_complete=True)
                 else:
                     data = parse_explanation(body, require_complete=kind == 'discussion', category=detail_category)
                 event = {'kind':kind, 'token':token, 'success':True, 'data':data}
@@ -1014,13 +1003,15 @@ class LearningCore:
         signature = (source, prompt, model)
         if self.annotation_pending and signature == self._annotation_signature:
             return {'state':'pending', 'payload':None}
-        self.set_text(source)
+        self._prepare_annotation(source)
         self.annotation_pending = True
         self._annotation_signature = signature
         self._launch('annotation', (self.revision,), key, payload)
         return {'state':'started', 'payload':payload}
 
     def explanation_token(self, number, prompt, model):
+        if number is None:
+            return (self.revision, None, '', '', prompt, model.strip())
         item = self.document['items'][number]
         return (self.revision, annotation_key(item), item['unit'], item['subtype'], prompt, model.strip())
 
@@ -1046,14 +1037,23 @@ class LearningCore:
         """Stream a detail or follow-up. Only terminal events belong in history."""
         self._ensure_open()
         items = self.document['items']
-        if not 0 <= number < len(items) or items[number].get('metadata_pending'):
+        if number is None:
+            if not turns:
+                raise ValueError('请先输入问题。')
+            item = None
+        elif not 0 <= number < len(items) or items[number].get('metadata_pending'):
             raise ValueError('请等待标注属性完整后再查看详解。')
+        else:
+            item = items[number]
         source = self.document['source']
-        build_payload(source, prompt, model)
-        payload = compose_discussion_payload(source, items[number], prompt, model, turns)
+        if not turns:
+            build_payload(source, prompt, model)
+        elif not prompt.strip() or not model.strip():
+            raise ValueError('请填写对话提示词和模型名称。')
+        payload = compose_discussion_payload(source, item, prompt, model, turns)
         token = self.explanation_token(number, prompt if detail_prompt is None else detail_prompt, model)
         self._launch('discussion', token, self._resolve_key(key), payload,
-                     detail_category=None if turns else items[number]['category'])
+                     detail_category=None if turns else item['category'])
         return payload
 
     def poll(self):

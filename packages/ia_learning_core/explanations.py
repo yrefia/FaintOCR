@@ -1,5 +1,6 @@
 """Shared preview and conversation windows."""
 
+import math
 import re
 import sys
 
@@ -9,6 +10,8 @@ from PySide6.QtGui import (
     QFont,
     QGuiApplication,
     QPainter,
+    QAbstractTextDocumentLayout,
+    QPalette,
     QLinearGradient,
     QTextDocument,
     QTextCursor,
@@ -115,7 +118,7 @@ class Preview(FloatingCard):
     def present(self, item, notice, anchor):
         fields = {} if notice else preview_fields(item)
         self.theme(item, fields)
-        self.badge.setText(LABELS[item['category']] if item.get('metadata_pending') else '详解  ›')
+        self.badge.setText(LABELS[item['category']] if item.get('metadata_pending') else '展开  ›')
         self.badge.setStyleSheet(f'color:{self.accent.name()};font:600 13px "Microsoft YaHei UI";padding:2px;')
         pos = grammar_label(fields.get('pos', '')) if item['category'] == 'word' else ''
         meta = ('美 ' + fields['ipa'] if fields.get('ipa') else '', pos)
@@ -190,7 +193,7 @@ class Transcript(QTextBrowser):
             style.setForeground(question_color)
             cursor.insertText('你  ·  ' + text, style)
         elif isinstance(text, dict):
-            EntryWriter(cursor, self.window().accent, wide=self.wide).render(text)
+            EntryWriter(cursor, self.window().accent, title=self.window().title.text()).render(text)
         else:
             start = cursor.position()
             cursor.insertMarkdown(text, QTextDocument.MarkdownFeature.MarkdownNoHTML)
@@ -235,6 +238,59 @@ class Transcript(QTextBrowser):
         bar.setValue(bar.maximum() if at_bottom else position)
 
 
+class EntryDocument(QTextDocument):
+    def loadResource(self, kind, url):
+        # Legacy Markdown must not load images from disk or the network.
+        return None
+
+
+class ReadingText(QWidget):
+    """A single dictionary entry, with no scrolling viewport or hidden overflow."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.doc = EntryDocument(self)
+        self.doc.setDocumentMargin(2)
+        self.doc.setDefaultFont(QFont("Segoe UI", 11))
+        self.wide = False
+        self.setMinimumHeight(44)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def clear(self):
+        self.doc.clear()
+
+    def toPlainText(self):
+        return self.doc.toPlainText()
+
+    def measure(self, entry, width):
+        wide = width >= 540
+        if self.wide != wide or self.doc.isEmpty():
+            self.wide = wide
+            self.doc.clear()
+            cursor = QTextCursor(self.doc)
+            if isinstance(entry, dict):
+                EntryWriter(cursor, self.window().accent, title=self.window().title.text(), wide=wide).render(entry)
+            elif entry:
+                cursor.insertMarkdown(entry, QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        self.doc.setTextWidth(width)
+        self.update()
+        return math.ceil(self.doc.size().height()) + 9
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(QColor('#3b3d4e'))
+        painter.drawLine(0, 0, self.width(), 0)
+        size = self.doc.size()
+        # Also cover very small screens, long model replies and intermediate frames.
+        scale = min(1.0, self.width() / max(1, size.width()), max(1, self.height() - 8) / max(1, size.height()))
+        painter.translate((self.width() - size.width() * scale) / 2, 7)
+        painter.scale(scale, scale)
+        context = QAbstractTextDocumentLayout.PaintContext()
+        context.palette.setColor(QPalette.Text, QColor('#f5f6fa'))
+        self.doc.documentLayout().draw(painter, context)
+        painter.end()
+
+
 class EntryCard(FloatingCard):
     dismissed = Signal()
 
@@ -267,9 +323,12 @@ class EntryCard(FloatingCard):
         self.meta = plain(self)
         self.meta.setStyleSheet('color:#cdd0e2;font:14px "Segoe UI";')
         self.box.addWidget(self.meta)
-        self.log = Transcript(self)
-        self.log.setOpenLinks(False)
-        self.log.setOpenExternalLinks(False)
+        if passive:
+            self.log = ReadingText(self)
+        else:
+            self.log = Transcript(self)
+            self.log.setOpenLinks(False)
+            self.log.setOpenExternalLinks(False)
         self.box.addWidget(self.log, 3)
         self.status = plain(self)
         self.status.setStyleSheet('color:#c8c9de;font-size:13px;')
@@ -333,7 +392,7 @@ class EntryCard(FloatingCard):
 
 
 class DetailCard(EntryCard):
-    """Scrollable dictionary popup anchored to the annotation, without a chat editor."""
+    """One complete contextual entry, anchored to the annotation."""
 
     retried = Signal()
 
@@ -343,8 +402,6 @@ class DetailCard(EntryCard):
         self.box.setSizeConstraint(QLayout.SetNoConstraint)
         self.box.setContentsMargins(17, 12, 17, 14)
         self.box.setSpacing(5)
-        self.log.setMinimumHeight(44)
-        self.log.setFocusPolicy(Qt.NoFocus)
         self.box.addWidget(self.status)
         self.retry = QPushButton('重试')
         self.retry.clicked.connect(self.retried.emit)
@@ -357,28 +414,15 @@ class DetailCard(EntryCard):
         # Windows otherwise raises short frames to the full layout's minimum.
         return False
 
-    def show_empty(self):
-        self._entry = None
-        self.accent = QColor('#cecce9')
-        self.title.setText('选择学习元素')
-        self.title.setStyleSheet('color:#cecce9;font:600 19px "Microsoft YaHei UI";')
-        self.meta.clear()
-        self.meta.hide()
-        self.log.clear()
-        self.log.append_message('点击字幕中的单词、表达或语法标注，查看详细解释。')
-        self.status.hide()
-        self.retry.hide()
-        self.place(self.parentWidget().frameGeometry())
-        self.show()
-
     def present(self, item, anchor, origin):
         self._entry = None
         fields = self.set_entry(item)
+        self.meta.hide()
         # Retain the first layer until the stream supplies the corresponding fields.
         if item['category'] == 'grammar':
             self._preview = {'grammar': {'name': fields.get('pos'), 'rule': fields.get('zh')}}
         else:
-            self._preview = {'senses': [dict(fields, role='context')]}
+            self._preview = {'sense': fields}
         self.retry.hide()
         if origin is None:
             above, _ = card_space(anchor)
@@ -390,31 +434,30 @@ class DetailCard(EntryCard):
     def place(self, anchor, origin=None):
         self._anchor = QRect(anchor)
         above, space = card_space(anchor)
-        width = min(688, available(anchor).width())
-        if self.log.wide != (width >= 580):
-            self.log.wide = width >= 580
-            if self._entry:
-                self.log.replace_answer(0, self._entry, follow=False)
-        # Keep the near edge fixed as fields arrive. Scroll long entries within the card.
-        self.log.document().setTextWidth(width - 54)
-        content = int(self.log.document().size().height()) + 13
+        area = available(anchor)
+        # Prefer width over extra lines, then use the roomier side of the mark.
         self.box.invalidate()
-        chrome = self.box.minimumHeightForWidth(width) - self.log.minimumHeight()
-        floor = max(158, origin.height()) if origin else 158
-        height = min(max(140, space), 324 if self.log.wide else 420, max(floor, chrome + content))
-        size = QSize(width, height)
+        for limit in (688, 840, area.width()):
+            width = min(limit, area.width())
+            content = self.log.measure(self._entry, width - 34)
+            chrome = self.box.minimumHeightForWidth(width) - self.log.minimumHeight()
+            height = max(146, chrome + content)
+            if height <= space or width == area.width():
+                break
+        if height > space:
+            top, bottom = anchor.top() - GAP - area.top(), area.bottom() - anchor.bottom() - GAP
+            above, space = top >= bottom, max(top, bottom)
+        size = QSize(width, min(height, max(space, 140)))
         self.transition(QRect(card_position(size, anchor, above), size), origin)
 
     def render(self, chat):
         entry = chat.answer or chat.partial or self._preview
         if not chat.answer and isinstance(chat.partial, dict):
-            if 'grammar' in entry and 'grammar' in self._preview:
-                entry = dict(entry, grammar=self._preview['grammar'] | entry['grammar'])
-            elif entry.get('senses') and entry['senses'][0]['role'] == 'context':
-                first, *rest = entry['senses']
-                entry = dict(entry, senses=[self._preview['senses'][0] | first, *rest])
-        self._entry = entry
-        self.log.replace_answer(0, entry, follow=False)
+            key = next(iter(self._preview))
+            entry = {key: self._preview[key] | entry.get(key, {})}
+        if self._entry != entry:
+            self._entry = entry
+            self.log.clear()
         notice = '' if chat.answer else chat.error or '正在生成详解…'
         self.status.setText(notice)
         self.status.setVisible(bool(notice))
@@ -422,30 +465,40 @@ class DetailCard(EntryCard):
         self.place(self._anchor, self.geometry())
 
 
+SUGGESTIONS = {
+    'word': ('比较近义词', '补充常用搭配', '给我一道练习'),
+    'phrase': ('讲解核心词', '换个表达方式', '给我一道练习'),
+    'grammar': ('比较相似语法', '改写原句', '给我一道练习'),
+    None: ('翻译这段英文', '分析句子结构', '找出常用表达'),
+}
+
+
 class DiscussionPanel(EntryCard):
     asked = Signal(str)
+    suggested = Signal(str)
 
     def __init__(self, parent):
         super().__init__(parent, passive=False)
-        self.setWindowTitle('FaintOCR · AI 追问')
+        self.setWindowTitle('FaintOCR · AI')
         self._stream_start = None
-        self.ai = QWidget()
-        chat_box = QVBoxLayout(self.ai)
-        chat_box.setContentsMargins(0, 0, 0, 0)
-        chat_box.setSpacing(5)
-        self.chat_title = QLabel('AI 追问')
-        chat_box.addWidget(self.chat_title)
-        self.chat_log = Transcript(self.ai)
-        self.chat_log.setOpenLinks(False)
-        self.chat_log.setOpenExternalLinks(False)
-        self.chat_log.setMinimumHeight(44)
-        chat_box.addWidget(self.chat_log, 1)
-        self.box.addWidget(self.ai, 2)
         self.box.addWidget(self.status)
+        choices = QHBoxLayout()
+        choices.setSpacing(6)
+        self.suggestions = []
+        for _ in range(3):
+            button = QPushButton()
+            button.setCursor(Qt.PointingHandCursor)
+            button.setStyleSheet('font-size:13px;padding:6px 9px;')
+            button.clicked.connect(lambda checked=False, b=button: self.suggested.emit(b.text()))
+            choices.addWidget(button)
+            self.suggestions.append(button)
+        choices.addStretch()
+        self.box.addLayout(choices)
         row = QHBoxLayout()
         self.input = QLineEdit()
         self.input.setMaxLength(1000)
         self.send = QPushButton('发送')
+        self.send.setCursor(Qt.PointingHandCursor)
         row.addWidget(self.input, 1)
         row.addWidget(self.send)
         self.box.addLayout(row)
@@ -457,18 +510,27 @@ class DiscussionPanel(EntryCard):
             self.asked.emit(self.input.text().strip() if self._detail_ready else '')
 
     def present(self, item, anchor, origin, offline, draft=''):
-        self.set_entry(item)
+        self.general = item is None
+        if self.general:
+            self.accent = QColor('#b8afff')
+            self.title.setText('英语学习')
+            self.title.setStyleSheet('color:#cecce9;font:600 21px "Microsoft YaHei UI";')
+            self.meta.hide()
+            self.log.clear()
+        else:
+            self.set_entry(item)
         self.offline = offline
-        self._detail_ready = False
+        self._detail_ready = self.general
         self._stream_start = None
-        self.chat_log.clear()
+        self._history_shown = False
         self.input.setText(draft)
         self.input.setReadOnly(offline)
-        self.input.setPlaceholderText('离线演示' if offline else '向 AI 提问…')
-        self.chat_title.setStyleSheet(f'color:{self.accent.name()};font-weight:600;')
-        self.chat_log.setPlaceholderText(
-            '离线示例不发送请求。联网标注后可继续提问。' if offline else '结合当前原句和详解，追问用法、搭配或例句。'
+        self.input.setPlaceholderText('离线演示' if offline else '输入问题…')
+        self.log.setPlaceholderText(
+            '离线示例不发送请求。' if offline else '可以围绕当前英文提问，或选择下方的学习方向。'
         )
+        for button, text in zip(self.suggestions, SUGGESTIONS[None if self.general else item['category']]):
+            button.setText(text)
         self.send.setStyleSheet(f'QPushButton:enabled {{background:{self.accent.name()};color:#141621;}}')
         self.place(anchor, origin)
         self.show()
@@ -479,11 +541,11 @@ class DiscussionPanel(EntryCard):
         self.slide.stop()
         area = available(anchor)
         shell = self.parentWidget().frameGeometry()
-        width, height = min(432, area.width()), min(575, area.height())
+        width, height = min(600, area.width()), min(740, area.height())
         right = area.right() - shell.right() - 8
         left = shell.left() - area.left() - 8
         y = anchor.center().y() - height // 2
-        minimum = max(310, self.minimumSizeHint().width())
+        minimum = max(490, self.minimumSizeHint().width())
         if right >= minimum:
             width = min(width, right)
             x = shell.right() + 8
@@ -503,23 +565,33 @@ class DiscussionPanel(EntryCard):
         self.transition(QRect(clamp(size, anchor, x, y), size), origin)
 
     def render_chat(self, chat):
-        if self._stream_start is None:
-            self.chat_log.clear()
-            for question, answer in chat.exchanges:
-                self.chat_log.append_message(question, self.accent)
-                self.chat_log.append_message(answer)
-            if chat.question:
-                self.chat_log.append_message(chat.question, self.accent)
-            if chat.pending:
-                self._stream_start = self.chat_log.document().characterCount() - 1
-            if chat.partial:
-                self.chat_log.append_message(chat.partial)
-            self.chat_log.moveCursor(QTextCursor.End)
-        else:
+        if self._stream_start is not None:
             text = chat.partial if chat.pending or chat.error else chat.exchanges[-1][1]
-            self.chat_log.replace_answer(self._stream_start, text, follow=True)
+            self.log.replace_answer(self._stream_start, text, follow=True)
             if not chat.pending:
                 self._stream_start = None
+                if not chat.error:
+                    self._history_end = self.log.document().characterCount() - 1
+            return
+        if self._history_shown and not chat.question:
+            return
+        if self._history_shown:
+            # Remove a failed turn before retrying it.
+            self.log.replace_answer(self._history_end, '', follow=False)
+        else:
+            for question, answer in chat.exchanges:
+                self.log.append_message(question, self.accent)
+                self.log.append_message(answer)
+            self._history_shown = True
+        self._history_end = self.log.document().characterCount() - 1
+        if chat.question:
+            self.log.append_message(chat.question, self.accent)
+            if chat.pending:
+                self._stream_start = self.log.document().characterCount() - 1
+            if chat.partial:
+                self.log.append_message(chat.partial)
+        if chat.question or chat.exchanges:
+            self.log.moveCursor(QTextCursor.End)
 
     def render(self, chat):
         if not self._detail_ready:
@@ -530,8 +602,11 @@ class DiscussionPanel(EntryCard):
         progress = '正在生成回答…' if chat.question else '正在生成详解…'
         self.status.setText(chat.error or (progress if chat.pending else ''))
         self.status.setVisible(bool(self.status.text()))
-        self.send.setText('重试' if chat.error else '发送')
-        self.send.setEnabled(not self.offline and not chat.pending)
+        self.send.setText('重试' if chat.error and not chat.shortcut else '发送')
+        ready = not self.offline and not chat.pending
+        self.send.setEnabled(ready)
+        for button in self.suggestions:
+            button.setEnabled(ready and self._detail_ready)
         self.input.setEnabled(not (chat.pending and chat.question))
-        if chat.question:
+        if chat.question and not chat.shortcut:
             self.input.setText(chat.draft)
